@@ -22,6 +22,11 @@ public:
         bool isGhost; //! Is this a MPI ghost octant?
         bool isIntermediate; //! Is this an intermediate octant ( not a leaf )
     };
+
+    static constexpr OctantIndex NEIGHBOR_NOT_FOUND = {(uint32_t)(-1)};
+    static bool neighbor_not_found( OctantIndex& i ) 
+    {return i.iOct == NEIGHBOR_NOT_FOUND.iOct;}
+
     /// Physical cell position
     using pos_t = Kokkos::Array<real_t,3>;
     /// Relative position of a neighbor octant relative to local octant
