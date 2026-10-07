@@ -2,22 +2,9 @@ set(EXE_NAME "dyablo")
 add_executable(${EXE_NAME}
   ${CMAKE_SOURCE_DIR}/src/dyablo_main.cpp
   ${BACKWARD_ENABLE}
-  )
+)
 
-target_include_directories(${EXE_NAME}
-  PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_BINARY_DIR}/src
-  )
-
-target_link_libraries(${EXE_NAME}
-  dyablo_core
-  dyablo_plugins
-  )
-
-if (DYABLO_USE_MPI)  
-  target_link_libraries(${EXE_NAME} mpiUtils)
-endif()
+target_link_libraries(${EXE_NAME} dyablo_main)
 
 add_backward(${EXE_NAME})
 

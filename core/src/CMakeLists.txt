@@ -87,6 +87,12 @@ set( hdf5_src
     ${CMAKE_CURRENT_SOURCE_DIR}/init/InitialConditions_restart.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/init/InitialConditions_tiled_restart.cpp
 )
+
+set( main_src
+    ${CMAKE_CURRENT_SOURCE_DIR}/main/DyabloMain_legacy.cpp
+)
+
+
 # config file reader / ConfigMap / monitoring timer
 add_subdirectory(utils)
 
@@ -114,5 +120,20 @@ if (DYABLO_USE_HDF5)
     target_link_libraries( dyablo_plugins PUBLIC ${HDF5_LIBRARIES} )
     target_sources( dyablo_plugins PRIVATE ${hdf5_src} )
 endif (DYABLO_USE_HDF5)
+
+add_library( dyablo_main ${main_src} )
+target_link_libraries( dyablo_main
+  dyablo_core
+  dyablo_plugins
+)
+
+target_include_directories(dyablo_main
+  PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_BINARY_DIR}/src
+)
+if (DYABLO_USE_MPI)  
+  target_link_libraries(dyablo_main mpiUtils)
+endif()
 
 

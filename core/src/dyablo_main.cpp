@@ -1,53 +1,35 @@
-#include <string>
-
-#include "DyabloSession.hpp"
-#include "utils/config/ConfigMap.h"
-#include "DyabloTimeLoop.h"
+#include "main/DyabloMain.h"
 
 int main(int argc, char *argv[])
 {
   using namespace dyablo;
-  DyabloSession mpi_session(argc, argv);
 
-  if( argc < 2 )
+  std::string main_name = "legacy";
+  if( argc > 1 )
   {
-    std::cout << "Error : no input file" << std::endl;
-    std::cout << "Usage:" << std::endl;
-    std::cout << "  ./dyablo [--kokkos-***=*] input_file.ini" << std::endl;
-    return EXIT_FAILURE;
+    std::string arg0(argv[0]); 
+    if(arg0.starts_with("--main="))
+    {
+      main_name = arg0.substr( arg0.find_first_of('=')+1, arg0.size() );
+      // Clear --main= option
+      argc--;
+      argv[1] = argv[0];
+      argv++;
+    }    
   }
 
-  /*
-   * read parameter file and initialize a ConfigMap object
-   */
-  std::string input_file = std::string(argv[1]);
-  ConfigMap configMap = ConfigMap::broadcast_parameters(input_file);
-  if( configMap.hasValue("units","time") )
-  { // Set code units
-    auto unit_time = configMap.getValue<Units::Time>("units", "time");
-    auto unit_length = configMap.getValue<Units::Length>("units", "length");
-    Units::Mass unit_mass = Units::kg();
-    DYABLO_ASSERT_HOST_RELEASE( !(configMap.hasValue("units","mass") && configMap.hasValue("units","density")), "Parsing units in .ini : cannot set code density and mass et the same time" );
-    if( configMap.hasValue("units","density") )
-    {
-      auto unit_density = configMap.getValue<Units::Density>("units", "density");
-      unit_mass = unit_density * unit_length.pow<3>();
-    }
-    else
-    {
-      unit_mass = configMap.getValue<Units::Mass>("units", "mass");
-    }
-    
-    Units::code_units_init( Units::UnitSystem(
-        unit_time,
-        unit_length,
-        unit_mass
-      ));
-  }
-  DyabloTimeLoop simulation( configMap );
+  std::cout << R"(
+ ___               _     _       
+|  _ \ _   _  __ _| |__ | | ___  
+| | | | | | |/ _` | '_ \| |/ _ \    
+| |_| | |_| | (_| | |_) | | (_) | _->
+|____/ \__, |\__,_|_.__/|_|\___/_/
+       |___/ 
 
-  simulation.run();
+)";
+  std::cout << "       Main : " << main_name << std::endl;
+  std::unique_ptr<DyabloMain> dyablo_main = DyabloMainFactory::make_instance("legacy");
 
-  return EXIT_SUCCESS;
+  return dyablo_main->main(argc, argv);
 
 } // end main
