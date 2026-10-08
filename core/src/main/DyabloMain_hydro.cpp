@@ -1,14 +1,26 @@
 #include "main/DyabloMain_base.h"
 
-#include <string>
-#include <csignal>
-
 #include "DyabloSession.hpp"
 #include "misc/Dyablo_assert.h"
-#include "misc/InterruptHandler.h"
 #include "misc/RegisteringFactory.h"
+
 #include "utils/config/ConfigMap.h"
-#include "DyabloTimeLoop.h"
+#include "utils/monitoring/Timers.h"
+#include "ScalarSimulationData.h"
+#include "amr/AMRmesh.h"
+#include "foreach_cell/ForeachCell.h"
+
+#include "compute_dt/Compute_dt.h"
+#include "refine_condition/RefineCondition.h"
+#include "init/InitialConditions.h"
+#include "io/IOManager.h"
+#include "hyperbolic/HyperbolicUpdate.h"
+#include "amr/MapUserData.h"
+#include "user_data/UserData.h"
+#include "user_data/FieldAccessor.h"
+#include "mpi/GhostCommunicator.h"
+#include "utils/misc/InterruptHandler.h"
+#include "main/Main_utils.h"
 
 namespace dyablo {
 
@@ -20,6 +32,128 @@ public:
     ~DyabloMain_hydro(){};
     int main( int argc, char* argv[] );
 };
+
+/***
+ * Contains information to determine is specific operations must be executed or not at each timestep
+ * ( output, checkpoint, end, ... )
+ ***/
+class IterationHandler
+{
+public:
+  Interval_trigger<int> output_frequency, checkpoint_frequency;
+  std::string output_slice_var;
+  Interval_trigger<real_t> output_timeslice, checkpoint_timeslice;
+  Interval_trigger<int> loadbalance_frequency, amr_frequency;
+
+  bool output_first_iter = true;
+
+  int iter_end; // max iteration count (negative => ignored)
+  real_t t_end; // End value for selected scalar_data variable t_end_var
+  bool use_t_end; // enable/disable termination when end value is attaigned (default on t_end is positive, but can be overriden )
+  real_t t_end_epsilon = 0;
+
+  IterationHandler(ConfigMap& configMap, const ScalarSimulationData& scalar_data )
+  : output_frequency     ( "iter", configMap.getValue<int>("run", "output_frequency",       -1), scalar_data ),
+    checkpoint_frequency    ( "iter", configMap.getValue<int>("run", "checkpoint_frequency",   -1), scalar_data ),
+    loadbalance_frequency( "iter", configMap.getValue<int>("amr", "load_balancing_frequency",1000), scalar_data ),
+    amr_frequency        ( "iter", configMap.getValue<int>("amr", "cycle_frequency",         1), scalar_data),
+    iter_end             ( configMap.getValue<int>("run", "nstepmax",                1000) ),
+    t_end                ( configMap.getValue<real_t>("run", "tEnd", 0.0) ),
+    use_t_end            ( configMap.getValue<bool>("run", "use_tEnd", t_end > 0) )
+  {
+    // Translate output/checkpoint_expslice into 
+    if( configMap.hasValue("run", "output_expslice") || configMap.hasValue("run", "checkpoint_expslice")  )
+    {
+      real_t output_expslice = configMap.getValue<real_t>("run", "output_expslice", -1);
+      real_t checkpoint_expslice = configMap.getValue<real_t>("run", "checkpoint_expslice", -1);
+      if( output_expslice > 0 || checkpoint_expslice > 0)
+      {
+        std::string slice_var = configMap.getValue<std::string>("run", "output_slice_var", "aexp");
+        if( slice_var != "aexp" )
+          std::cout << "WARNING : run/checkpoint_expslice is set but run/output_slice_var != aexp. output/checkpoint_expslice ignored" << std::endl;
+        else
+        {
+          real_t output_timeslice = configMap.getValue<real_t>("run", "output_timeslice", output_expslice);
+          if( output_timeslice != output_expslice )
+            std::cout << "WARNING : output_expslice ("<<output_expslice<<") is set but run/output_timeslice was already set to a different value. Using run/output_timeslice = " << output_timeslice << std::endl;
+        
+          real_t checkpoint_timeslice = configMap.getValue<real_t>("run", "checkpoint_timeslice", checkpoint_expslice);
+          if( checkpoint_timeslice != checkpoint_expslice )
+            std::cout << "WARNING : checkpoint_expslice ("<<checkpoint_expslice<<") is set but run/checkpoint_timeslice was already set to a different value. Using run/checkpoint_timeslice = " << checkpoint_timeslice << std::endl;
+        }
+      }
+    }
+    this->output_slice_var = configMap.getValue<std::string>("run", "output_slice_var", "time");
+    this->output_timeslice     = Interval_trigger(output_slice_var, configMap.getValue<real_t>("run", "output_timeslice", -1), scalar_data);
+    this->checkpoint_timeslice = Interval_trigger(output_slice_var, configMap.getValue<real_t>("run", "checkpoint_timeslice", -1), scalar_data);
+  }
+
+  /// return true if end of simulation
+  bool stop_criterion( const ScalarSimulationData& scalar_data )
+  {
+    int iter = scalar_data.get<int>("iter");
+    real_t time = scalar_data.get<real_t>("time");
+
+    bool stop_iter = iter_end > 0 && iter >= iter_end;
+    bool stop_time = use_t_end    && time >= t_end - t_end_epsilon;
+
+    return stop_iter || stop_time;
+  }
+
+  /// return true if snapshot output should be executed at this timestep
+  bool output_trigger( const ScalarSimulationData& scalar_data )
+  {
+    // Always output first iteration
+    bool first_iter = output_first_iter;
+    output_first_iter = false;
+    // Output at fixed frequency set by 'm_output_frequency'
+    bool frequency_trigger = output_frequency.trigger( scalar_data );
+    bool timeslice_trigger = output_timeslice.trigger( scalar_data );
+
+    return first_iter || frequency_trigger || timeslice_trigger;
+  }
+
+  /// return true if checkpoint output should be executed at this timestep
+  bool checkpoint_trigger( const ScalarSimulationData& scalar_data )
+  {
+    // Output at fixed frequency set by 'm_output_frequency'
+    bool frequency_trigger = checkpoint_frequency.trigger( scalar_data );
+    bool timeslice_trigger = checkpoint_timeslice.trigger( scalar_data );
+
+    return frequency_trigger || timeslice_trigger;
+  }
+
+  /// return true if amr cycle should be executed at this timestep
+  bool amr_cycle_trigger( const ScalarSimulationData& scalar_data )
+  {
+    return amr_frequency.trigger(scalar_data);
+  }
+
+  /// return true if loadbalancing should be executed at this timestep
+  bool loadbalance_trigger( const ScalarSimulationData& scalar_data )
+  {
+    return loadbalance_frequency.trigger(scalar_data);
+  }
+
+  /// Correct dt value to avoid overshooting t_end
+  void correct_dt_end( ScalarSimulationData& scalar_data )
+  {
+    if( use_t_end )
+    {
+      real_t time = scalar_data.get<real_t>("time");
+      if (use_t_end && time + scalar_data.get<real_t>("dt") > t_end)
+          scalar_data.get<real_t>("dt") = t_end - time;
+    }
+  }
+
+  /// Apply defore going to next iteration
+  void next_iter( ScalarSimulationData& scalar_data )
+  {
+    scalar_data.get<int>("iter")++;
+    scalar_data.get<real_t>("time")+=scalar_data.get<real_t>("dt");
+  }
+};
+
 
 int DyabloMain_hydro::main(int argc, char *argv[])
 {

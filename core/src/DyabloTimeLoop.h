@@ -21,50 +21,9 @@
 #include "Cosmo.h"
 #include "mpi/GhostCommunicator.h"
 #include "utils/misc/InterruptHandler.h"
+#include "main/Main_utils.h"
 
 namespace dyablo {
-
-
-/***
- * Triggers when variable <var> has increased more than <interval> since last trigger
- * (last trigger is rounded to a multiple of <interval> to avoid drifting)
- ***/ 
-template< typename T >
-struct Interval_trigger
-{
-private:
-  std::string var;
-  bool enabled = false;
-  T interval;
-  T last_trigger;
-
-public:
-  Interval_trigger() = default;
-  Interval_trigger(const Interval_trigger&) = default;
-  Interval_trigger& operator=(const Interval_trigger&) = default;
-    
-  Interval_trigger( const std::string& var, T interval, const ScalarSimulationData& scalar_data  )
-    : var(var),
-      enabled( interval > 0 ),
-      interval(interval),
-      last_trigger( std::floor(scalar_data.get<T>(var)/interval) * interval )
-  {}
-
-  bool trigger( const ScalarSimulationData& scalar_data )
-  {
-    if( !enabled )
-      return false;
-
-    T val = scalar_data.get<T>(var);
-    if( val - last_trigger >= interval )
-    {
-      last_trigger = std::floor(val/interval) * interval;
-      return true;
-    }
-    else 
-      return false;
-  }
-};
 
 /***
  * Contains information to determine is specific operations must be executed or not at each timestep
