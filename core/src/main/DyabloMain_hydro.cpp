@@ -5,6 +5,7 @@
 
 #include "DyabloSession.hpp"
 #include "misc/Dyablo_assert.h"
+#include "misc/InterruptHandler.h"
 #include "misc/RegisteringFactory.h"
 #include "utils/config/ConfigMap.h"
 #include "DyabloTimeLoop.h"
@@ -18,8 +19,6 @@ public:
     DyabloMain_hydro(){};
     ~DyabloMain_hydro(){};
     int main( int argc, char* argv[] );
-
-    static int interrupted;
 };
 
 int DyabloMain_hydro::main(int argc, char *argv[])
@@ -198,21 +197,7 @@ int DyabloMain_hydro::main(int argc, char *argv[])
   // Stop simulation when recieving SIGINT 
   // NOTE : mpirun catches SIGINT and forwards SIGTERM to child process
   // NOTE : scancel sends SIGTERM by default, you can use 'scancel -s INT'
-  interrupted = false;
-  auto interrupt_handler = []( int sig )
-  {
-    if( !interrupted )
-    {
-      std::cout << "Signal " << sig << " : ending simulation..." << std::endl;
-      interrupted = true;
-    }
-    else
-    {
-      std::cout << "Signal " << sig << " : killing simulation!" << std::endl;
-      raise(SIGABRT);
-    }
-  };
-  signal( SIGINT, interrupt_handler );
+  InterruptHandler interrupt_handler(SIGINT);
   bool finished = false;
   while( !finished )
   {
@@ -377,10 +362,10 @@ int DyabloMain_hydro::main(int argc, char *argv[])
     /////////////////////////////////////////  
     timers.get("TimeLoop").stop();
     int any_interrupted;
+    int interrupted = interrupt_handler.interrupted();
     m_communicator.MPI_Allreduce(&interrupted, &any_interrupted, 1, MpiComm::MPI_Op_t::LOR);
     finished = m_iteration_handler->stop_criterion( m_scalar_data ) || any_interrupted;
   }
-  signal( SIGINT, SIG_DFL );
 
   // End TimeLoop
   ///////////////////////////////////////// 

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <csignal>
-
 #include "utils/config/ConfigMap.h"
 #include "utils/monitoring/Timers.h"
 #include "ScalarSimulationData.h"
@@ -22,6 +20,7 @@
 #include "user_data/FieldAccessor.h"
 #include "Cosmo.h"
 #include "mpi/GhostCommunicator.h"
+#include "utils/misc/InterruptHandler.h"
 
 namespace dyablo {
 
@@ -477,21 +476,6 @@ public:
     timers.get("Init").stop();
   }
 
-  static int interrupted;
-  static void interrupt_handler( int sig )
-  {
-    if( !interrupted )
-    {
-      std::cout << "Signal " << sig << " : ending simulation..." << std::endl;
-      interrupted = true;
-    }
-    else
-    {
-      std::cout << "Signal " << sig << " : killing simulation!" << std::endl;
-      raise(SIGABRT);
-    }
-  }
-
   void timer_file(Timers& timers)
   {
     dyablo::MpiComm mpi_comm = dyablo::GlobalMpiSession::get_comm_world();
@@ -543,7 +527,7 @@ public:
     // Stop simulation when recieving SIGINT 
     // NOTE : mpirun catches SIGINT and forwards SIGTERM to child process
     // NOTE : scancel sends SIGTERM by default, you can use 'scancel -s INT'
-    signal( SIGINT, interrupt_handler );
+    InterruptHandler interrupt_handler(SIGINT);
     bool finished = false;
     while( !finished )
     {
@@ -551,6 +535,7 @@ public:
       step();      
       timers.get("TimeLoop").stop();
       int any_interrupted;
+      int interrupted = interrupt_handler.interrupted(); 
       m_communicator.MPI_Allreduce(&interrupted, &any_interrupted, 1, MpiComm::MPI_Op_t::LOR);
       finished = m_iteration_handler->stop_criterion( m_scalar_data ) || any_interrupted;
     }
@@ -901,8 +886,5 @@ private:
 
   Timers timers;
 };
-
-int DyabloTimeLoop::interrupted = false;
-
 
 } // namespace dyablo
