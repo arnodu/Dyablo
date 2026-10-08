@@ -268,6 +268,11 @@ public:
       
   } // broadcast_parameters
 
+  void lock()
+  {
+    // TODO
+  }
+
   /**
    * Read the value from configMap corresponding to 
    * ```

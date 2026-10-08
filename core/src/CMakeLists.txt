@@ -90,6 +90,7 @@ set( hdf5_src
 
 set( main_src
     ${CMAKE_CURRENT_SOURCE_DIR}/main/DyabloMain_legacy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/main/DyabloMain_hydro.cpp
 )
 
 
