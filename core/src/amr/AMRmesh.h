@@ -45,6 +45,10 @@ public:
     std::array<uint32_t,3> coarse_grid_size;
   };
   static Parameters parse_parameters(ConfigMap& configmap);
+  
+  AMRmesh( const Parameters& p )
+  : AMRmesh( p.dim, p.periodic, p.level_min, p.level_max, p.coarse_grid_size )
+  {}
 
   //----- Mesh parameters -----
   /// Get number of dimensions

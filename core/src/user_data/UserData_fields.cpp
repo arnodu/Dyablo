@@ -22,7 +22,7 @@ public:
     UserData_Fields_Pdata( const UserData_Fields_Pdata& ) = default;
     UserData_Fields_Pdata( UserData_Fields_Pdata&& ) = default;
 
-    UserData_Fields_Pdata( ConfigMap& configMap, ForeachCell& foreach_cell )
+    UserData_Fields_Pdata( ForeachCell& foreach_cell )
     :   foreach_cell(foreach_cell)
     {}
 
@@ -308,8 +308,8 @@ using FieldView_t = UserData::FieldView_t;
 
 }
 
-UserData::Fields::Fields(ConfigMap& configMap, ForeachCell& foreach_cell)
-  : pdata( std::make_unique<Pdata>(configMap, foreach_cell) )
+UserData::Fields::Fields(ForeachCell& foreach_cell)
+  : pdata( std::make_unique<Pdata>(foreach_cell) )
 {}
 
 UserData::Fields::~Fields()

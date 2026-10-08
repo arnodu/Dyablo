@@ -3,6 +3,7 @@
 #include <set>
 
 #include "foreach_cell/ForeachCell.h"
+#include "particles/ForeachParticle.h"
 #include "particles/ParticleArray.h"
 #include "mpi/ViewCommunicator.h"
 
@@ -22,9 +23,14 @@ namespace UserData_Impl{
 class UserData
 {
 public:
-  UserData( ConfigMap& configMap, ForeachCell& foreach_cell )
-  : fields(configMap, foreach_cell),
-    particles(configMap, foreach_cell)
+  UserData( ForeachCell& foreach_cell, ForeachParticle& foreach_particle )
+    : fields( foreach_cell ),
+      particles( foreach_particle )
+  {}
+
+  UserData( ConfigMap& configMap, ForeachCell& foreach_cell)
+    : fields( foreach_cell ),
+      particles( ForeachParticle( foreach_cell.get_amr_mesh(), configMap ) )
   {}
 
   //########################
@@ -223,14 +229,14 @@ public:
 private:
   struct Fields
   {
-    Fields(ConfigMap& configMap, ForeachCell& foreach_cell);
+    Fields(ForeachCell& foreach_cell);
     ~Fields();
     std::unique_ptr<UserData_Impl::UserData_Fields_Pdata> pdata;
   };
   Fields fields;
   struct Particles
   {
-    Particles(ConfigMap& configMap, ForeachCell& foreach_cell);
+    Particles(const ForeachParticle& foreach_particle);
     ~Particles();
     std::unique_ptr<UserData_Impl::UserData_Particles_Pdata> pdata;
   };

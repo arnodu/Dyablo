@@ -12,20 +12,43 @@ namespace dyablo
 
 #define PARTICLE_LAMBDA KOKKOS_LAMBDA
 
+struct ForeachParticle_Params
+{
+  real_t xmin, ymin, zmin;
+  real_t xmax, ymax, zmax;
+};
+
 class ForeachParticle
 {
 public:
   using ParticleArray = dyablo::ParticleArray;
   using ParticleIndex = ParticleArray::ParticleIndex;
 
-  ForeachParticle(AMRmesh &pmesh, ConfigMap &configMap) 
+  using Params = ForeachParticle_Params;
+  static Params parse_parameters( ConfigMap &configMap )
+  {
+    return Params{
+      .xmin = configMap.getValue<real_t>("mesh", "xmin", 0),
+      .ymin = configMap.getValue<real_t>("mesh", "ymin", 0),
+      .zmin = configMap.getValue<real_t>("mesh", "zmin", 0),
+      .xmax = configMap.getValue<real_t>("mesh", "xmax", 1),
+      .ymax = configMap.getValue<real_t>("mesh", "ymax", 1),
+      .zmax = configMap.getValue<real_t>("mesh", "zmax", 1),
+    };
+  }
+
+  ForeachParticle(AMRmesh &pmesh, const Params &p) 
     : pmesh(pmesh),
-      xmin( configMap.getValue<real_t>("mesh", "xmin", 0) ),
-      ymin( configMap.getValue<real_t>("mesh", "ymin", 0) ),
-      zmin( configMap.getValue<real_t>("mesh", "zmin", 0) ),
-      xmax( configMap.getValue<real_t>("mesh", "xmax", 1) ),
-      ymax( configMap.getValue<real_t>("mesh", "ymax", 1) ),
-      zmax( configMap.getValue<real_t>("mesh", "zmax", 1) )
+      xmin( p.xmin ),
+      ymin( p.ymin ),
+      zmin( p.zmin ),
+      xmax( p.xmax ),
+      ymax( p.ymax ),
+      zmax( p.zmax )
+  {}
+
+  ForeachParticle(AMRmesh &pmesh, ConfigMap& configMap)
+    : ForeachParticle(pmesh, parse_parameters(configMap) )
   {}
 
   template <typename Function>

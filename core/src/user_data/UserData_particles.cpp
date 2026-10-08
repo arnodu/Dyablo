@@ -138,8 +138,8 @@ public:
 struct UserData_Particles_Pdata
 {
 public: 
-    UserData_Particles_Pdata( ConfigMap& configMap, ForeachCell& foreach_cell )
-    :   foreach_particle( foreach_cell.get_amr_mesh(), configMap )
+    UserData_Particles_Pdata( const ForeachParticle& foreach_particle )
+    :   foreach_particle( foreach_particle )
     {}    
 
     bool has_ParticleArray( const std::string& array_name )
@@ -182,8 +182,8 @@ using ParticleContainer = UserData_Impl::ParticleContainer;
 
 }
 
-UserData::Particles::Particles(ConfigMap& configMap, ForeachCell& foreach_cell)
-  : pdata( std::make_unique<Pdata>(configMap, foreach_cell) )
+UserData::Particles::Particles(const ForeachParticle& foreach_particle)
+  : pdata( std::make_unique<Pdata>(foreach_particle) )
 {/*empty*/}
 
 UserData::Particles::~Particles()

@@ -198,17 +198,21 @@ int DyabloMain_hydro::main(int argc, char *argv[])
 
   /////////////////////////////////////////
   // Initialize Simulation
-  Timers timers;
+  
+
+  DyabloContext ctx( DyabloContext::Params
+  {
+    .amr_params = AMRmesh::parse_parameters(configMap),
+    .foreach_cell_params = ForeachCell::parse_parameters(configMap),
+    .foreach_particle_params = ForeachParticle::parse_parameters(configMap),
+  });
+
+  Timers& timers = ctx.timers;
   timers.get("Init").start();
   
-  std::shared_ptr<AMRmesh> m_amr_mesh;
-  {
-    AMRmesh::Parameters p = AMRmesh::parse_parameters(configMap);
-    m_amr_mesh = std::make_shared<AMRmesh>( p.dim, p.periodic, p.level_min, p.level_max, 
-                                            p.coarse_grid_size );
-  }
-  ForeachCell m_foreach_cell( *m_amr_mesh, configMap );
-  UserData U(configMap, m_foreach_cell);
+  std::shared_ptr<AMRmesh> m_amr_mesh(&ctx.amr_mesh);  
+  ForeachCell& m_foreach_cell = ctx.foreach_cell;
+  UserData& U = ctx.user_data;
   
   timers.get("initial_conditions").start();
   std::vector<std::string> initial_conditions_ids = configMap.getValue<std::vector<std::string>>("run", "initial_conditions");

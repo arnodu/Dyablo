@@ -196,11 +196,11 @@ private:
   PatchManager_t patchmanager;
 
 public:
-  AMRBlockForeachCell_impl( AMRmesh & pmesh, ConfigMap& configMap )
-  :
-    pmesh(pmesh),
-    cdata{
-      pmesh.getDim(),
+  using Params = AMRBlockForeachCell_CData;
+  static Params parse_parameters( ConfigMap& configMap )
+  {
+    return Params {
+      configMap.getValue<uint32_t>("mesh", "ndim", 3),
       configMap.getValue<uint32_t>("amr", "bx", 0),
       configMap.getValue<uint32_t>("amr", "by", 0),
       configMap.getValue<uint32_t>("amr", "bz", 1),
@@ -211,8 +211,18 @@ public:
       configMap.getValue<real_t>("mesh", "ymax", 1),
       configMap.getValue<real_t>("mesh", "zmax", 1),
       configMap.getValue<uint32_t>("amr", "nbOctsPerGroup", 1024)
-    },
+    };
+  };
+
+  AMRBlockForeachCell_impl( AMRmesh & pmesh, const Params& params )
+  :
+    pmesh(pmesh),
+    cdata(params),
     patchmanager(cdata, pmesh)
+  {}
+
+  AMRBlockForeachCell_impl( AMRmesh & pmesh, ConfigMap& configMap )
+  : AMRBlockForeachCell_impl( pmesh, parse_parameters(configMap) )
   {}
 
   int getDim() const 
