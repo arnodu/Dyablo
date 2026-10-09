@@ -399,12 +399,7 @@ int DyabloMain_hydro::main(int argc, char *argv[])
       GhostCommunicator ghost_comm(*m_amr_mesh, U.getShape(), ghost_count, false, m_communicator);
       auto communicate_ghosts = [&](std::vector< std::string > exchange_vars)
       {
-        std::vector<UserData::FieldAccessor::FieldInfo> field_info;
-        int nvars = exchange_vars.size();
-        for(int i=0; i<nvars; i++)
-          field_info.push_back( {exchange_vars[i],i} );
-        auto Uexchange = U.getAccessor(field_info);
-        ghost_comm.exchange_ghosts( Uexchange );
+        dyablo::communicate_ghosts(ghost_comm, U, exchange_vars);
       };
 
       timers.get("MPI ghosts").start();

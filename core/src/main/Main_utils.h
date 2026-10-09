@@ -81,9 +81,25 @@ public:
       foreach_particle( amr_mesh, p.foreach_particle_params ),
       user_data( foreach_cell, foreach_particle )
   {}
-
-
 };
 
+} //namespace dyablo
+
+
+#include "user_data/UserData.h"
+#include "user_data/FieldAccessor.h"
+
+namespace dyablo{
+
+template<typename GhostComm_t>
+void communicate_ghosts( const GhostComm_t& ghost_comm, const UserData& U, std::vector< std::string > exchange_vars)
+{
+  std::vector<UserData::FieldAccessor::FieldInfo> field_info;
+  int nvars = (int)exchange_vars.size();
+  for(int i=0; i<nvars; i++)
+    field_info.push_back( {exchange_vars[i],i} );
+  auto Uexchange = U.getAccessor(field_info);
+  ghost_comm.exchange_ghosts( Uexchange );
+};
 
 } //namespace dyablo
