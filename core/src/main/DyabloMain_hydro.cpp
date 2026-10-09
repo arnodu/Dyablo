@@ -41,7 +41,6 @@ class IterationHandler
 {
 public:
   Interval_trigger<int> output_frequency, checkpoint_frequency;
-  std::string output_slice_var;
   Interval_trigger<real_t> output_timeslice, checkpoint_timeslice;
   Interval_trigger<int> loadbalance_frequency, amr_frequency;
 
@@ -61,31 +60,8 @@ public:
     t_end                ( configMap.getValue<real_t>("run", "tEnd", 0.0) ),
     use_t_end            ( configMap.getValue<bool>("run", "use_tEnd", t_end > 0) )
   {
-    // Translate output/checkpoint_expslice into 
-    if( configMap.hasValue("run", "output_expslice") || configMap.hasValue("run", "checkpoint_expslice")  )
-    {
-      real_t output_expslice = configMap.getValue<real_t>("run", "output_expslice", -1);
-      real_t checkpoint_expslice = configMap.getValue<real_t>("run", "checkpoint_expslice", -1);
-      if( output_expslice > 0 || checkpoint_expslice > 0)
-      {
-        std::string slice_var = configMap.getValue<std::string>("run", "output_slice_var", "aexp");
-        if( slice_var != "aexp" )
-          std::cout << "WARNING : run/checkpoint_expslice is set but run/output_slice_var != aexp. output/checkpoint_expslice ignored" << std::endl;
-        else
-        {
-          real_t output_timeslice = configMap.getValue<real_t>("run", "output_timeslice", output_expslice);
-          if( output_timeslice != output_expslice )
-            std::cout << "WARNING : output_expslice ("<<output_expslice<<") is set but run/output_timeslice was already set to a different value. Using run/output_timeslice = " << output_timeslice << std::endl;
-        
-          real_t checkpoint_timeslice = configMap.getValue<real_t>("run", "checkpoint_timeslice", checkpoint_expslice);
-          if( checkpoint_timeslice != checkpoint_expslice )
-            std::cout << "WARNING : checkpoint_expslice ("<<checkpoint_expslice<<") is set but run/checkpoint_timeslice was already set to a different value. Using run/checkpoint_timeslice = " << checkpoint_timeslice << std::endl;
-        }
-      }
-    }
-    this->output_slice_var = configMap.getValue<std::string>("run", "output_slice_var", "time");
-    this->output_timeslice     = Interval_trigger(output_slice_var, configMap.getValue<real_t>("run", "output_timeslice", -1), scalar_data);
-    this->checkpoint_timeslice = Interval_trigger(output_slice_var, configMap.getValue<real_t>("run", "checkpoint_timeslice", -1), scalar_data);
+    this->output_timeslice     = Interval_trigger("time", configMap.getValue<real_t>("run", "output_timeslice", -1), scalar_data);
+    this->checkpoint_timeslice = Interval_trigger("time", configMap.getValue<real_t>("run", "checkpoint_timeslice", -1), scalar_data);
   }
 
   /// return true if end of simulation
