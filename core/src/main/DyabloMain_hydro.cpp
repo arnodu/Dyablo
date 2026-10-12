@@ -485,4 +485,4 @@ int DyabloMain_hydro::main(int argc, char *argv[])
 
 } //namespace dyablo 
 
-FACTORY_REGISTER(dyablo::DyabloMainFactory, dyablo::DyabloMain_hydro, "legacy");
+FACTORY_REGISTER(dyablo::DyabloMainFactory, dyablo::DyabloMain_hydro, "hydro");
