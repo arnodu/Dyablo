@@ -223,13 +223,6 @@ int DyabloMain_hydro::main(int argc, char *argv[])
     );
   DYABLO_ASSERT_HOST_RELEASE(godunov_updater, "Hydro Update not set");
 
-  std::string mapUserData_id = configMap.getValue<std::string>("amr", "remap", "MapUserData_mean");
-  auto mapUserData = MapUserDataFactory::make_instance( mapUserData_id,
-      configMap,
-      m_foreach_cell,
-      timers
-    );
-
   std::unique_ptr<dyablo::IOManager> io_manager;
   std::string iomanager_id = configMap.getValue<std::string>("output", "backend", "IOManager_hdf5");
   bool m_enable_output = configMap.getValue<bool>("run", "enable_output", true);
@@ -267,11 +260,8 @@ int DyabloMain_hydro::main(int argc, char *argv[])
   m_scalar_data.set<real_t>("dt", 1.0); // Setting initial value for dt
 
   std::string refine_condition_id = configMap.getValue<std::string>("amr", "markers_kernel", "RefineCondition_second_derivative_error");
-  auto refine_condition = RefineConditionFactory::make_instance( refine_condition_id,
-    configMap,
-    m_foreach_cell,
-    timers
-  );
+  std::string mapUserData_id = configMap.getValue<std::string>("amr", "remap", "MapUserData_mean");
+  AMR_cycle amr_cycle( ctx, refine_condition_id, mapUserData_id, configMap );
 
   MpiComm m_communicator = GlobalMpiSession::get_comm_world();
   int rank = m_communicator.MPI_Comm_rank();
@@ -396,10 +386,10 @@ int DyabloMain_hydro::main(int argc, char *argv[])
 
         ghost_count = std::min( {U.getShape().bx, U.getShape().by, (uint32_t)hydro_ghost_count} );
       }
-      GhostCommunicator ghost_comm(*m_amr_mesh, U.getShape(), ghost_count, false, m_communicator);
+      
       auto communicate_ghosts = [&](std::vector< std::string > exchange_vars)
       {
-        dyablo::communicate_ghosts(ghost_comm, U, exchange_vars);
+        dyablo::communicate_ghosts(ctx.get_ghost_comm(ghost_count), U, exchange_vars);
       };
 
       timers.get("MPI ghosts").start();
@@ -420,37 +410,7 @@ int DyabloMain_hydro::main(int argc, char *argv[])
       {
         if( m_iteration_handler->amr_cycle_trigger(m_scalar_data) )
         {
-          timers.get("AMR").start();
-
-          timers.get("MPI ghosts").start();
-          std::vector<std::string> all_fields;
-          for (auto field : U.getEnabledFields())
-            all_fields.push_back(field);
-          communicate_ghosts( all_fields );
-          timers.get("MPI ghosts").stop();
-
-          timers.get("AMR: Mark cells").start();
-          refine_condition->mark_cells( U, m_scalar_data );
-          timers.get("AMR: Mark cells").stop();
-
-          // Backup old mesh
-          mapUserData->save_old_mesh(U);
-
-          timers.get("AMR: adapt").start();
-          // 1. adapt mesh with mapper enabled
-          m_amr_mesh->adapt();
-          // Verify that adapt() doesn't need another iteration (expensive : only debug)
-          timers.get("AMR: adapt").stop();
-
-          // Resize and fill U with copied/interpolated/extrapolated data
-          timers.get("AMR: remap userdata").start();
-          mapUserData->remap(U);
-          
-          timers.get("AMR: remap userdata").stop();
-
-          U.distributeAllParticles();
-
-          timers.get("AMR").stop();
+          amr_cycle.adapt(U, m_scalar_data);
         }
       }
 

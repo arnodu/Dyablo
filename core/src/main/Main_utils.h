@@ -54,6 +54,8 @@ public:
 #include "amr/AMRmesh.h"
 #include "foreach_cell/ForeachCell.h"
 #include "user_data/UserData.h"
+#include "mpi/GhostCommunicator.h"
+#include "DyabloSession.hpp"
 
 namespace dyablo{
 
@@ -72,6 +74,7 @@ public:
   ForeachCell foreach_cell;
   ForeachParticle foreach_particle;
   UserData user_data;
+  std::map<std::tuple<int, bool>, GhostCommunicator> ghost_comms;
 
 public:
   using Params = DyabloContext_Params;
@@ -81,6 +84,17 @@ public:
       foreach_particle( amr_mesh, p.foreach_particle_params ),
       user_data( foreach_cell, foreach_particle )
   {}
+
+  GhostCommunicator& get_ghost_comm(int nb_ghosts, bool intermediates = false)
+  {
+    auto key = std::make_tuple(nb_ghosts, intermediates);
+    if( !ghost_comms.contains( key ) )
+    {
+      MpiComm& mpi_comm = GlobalMpiSession::get_comm_world();
+      ghost_comms.insert( std::make_pair(key, GhostCommunicator(amr_mesh, user_data.getShape(), nb_ghosts, intermediates, mpi_comm)));
+    }
+    return ghost_comms.at(key);
+  }
 };
 
 } //namespace dyablo
@@ -100,6 +114,72 @@ void communicate_ghosts( const GhostComm_t& ghost_comm, const UserData& U, std::
     field_info.push_back( {exchange_vars[i],i} );
   auto Uexchange = U.getAccessor(field_info);
   ghost_comm.exchange_ghosts( Uexchange );
+};
+
+} //namespace dyablo
+
+#include "refine_condition/RefineCondition.h"
+#include "amr/MapUserData.h"
+
+namespace dyablo{
+
+class AMR_cycle
+{
+private:
+  DyabloContext& ctx;
+  std::unique_ptr<RefineCondition> refine_condition; 
+  std::unique_ptr<MapUserData> mapUserData;
+
+public:
+  AMR_cycle( DyabloContext& ctx, std::unique_ptr<RefineCondition>&& refine_condition, std::unique_ptr<MapUserData>&& mapUserData )
+    : ctx(ctx),
+      refine_condition(std::move(refine_condition)),
+      mapUserData(std::move(mapUserData))
+  { }
+
+  AMR_cycle( DyabloContext& ctx, const std::string& refine_condition_id, const std::string& mapUserData_id, ConfigMap& configMap )
+  : AMR_cycle( ctx,
+      RefineConditionFactory::make_instance(refine_condition_id,configMap,ctx.foreach_cell,ctx.timers),
+      MapUserDataFactory::make_instance(mapUserData_id,configMap,ctx.foreach_cell,ctx.timers) 
+    )
+  {}
+
+  void adapt(UserData& U, ScalarSimulationData& scalar_data)
+  {
+    Timers& timers = ctx.timers;
+
+    timers.get("AMR").start();
+
+    timers.get("MPI ghosts").start();
+    std::vector<std::string> all_fields;
+    for (auto field : U.getEnabledFields())
+      all_fields.push_back(field);
+    communicate_ghosts( ctx.get_ghost_comm(2), U, all_fields );
+    timers.get("MPI ghosts").stop();
+
+    timers.get("AMR: Mark cells").start();
+    refine_condition->mark_cells( U, scalar_data );
+    timers.get("AMR: Mark cells").stop();
+
+    // Backup old mesh
+    mapUserData->save_old_mesh(U);
+
+    timers.get("AMR: adapt").start();
+    // 1. adapt mesh with mapper enabled
+    ctx.amr_mesh.adapt();
+    // Verify that adapt() doesn't need another iteration (expensive : only debug)
+    timers.get("AMR: adapt").stop();
+
+    // Resize and fill U with copied/interpolated/extrapolated data
+    timers.get("AMR: remap userdata").start();
+    mapUserData->remap(U);
+    
+    timers.get("AMR: remap userdata").stop();
+
+    U.distributeAllParticles();
+
+    timers.get("AMR").stop();
+  }
 };
 
 } //namespace dyablo
