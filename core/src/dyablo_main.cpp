@@ -7,10 +7,10 @@ int main(int argc, char *argv[])
   std::string main_name = "legacy";
   if( argc > 1 )
   {
-    std::string arg0(argv[0]); 
-    if(arg0.starts_with("--main="))
+    std::string arg1(argv[1]); 
+    if(arg1.starts_with("--main="))
     {
-      main_name = arg0.substr( arg0.find_first_of('=')+1, arg0.size() );
+      main_name = arg1.substr( arg1.find_first_of('=')+1, arg1.size() );
       // Clear --main= option
       argc--;
       argv[1] = argv[0];
@@ -28,7 +28,7 @@ int main(int argc, char *argv[])
 
 )";
   std::cout << "       Main : " << main_name << std::endl;
-  std::unique_ptr<DyabloMain> dyablo_main = DyabloMainFactory::make_instance("legacy");
+  std::unique_ptr<DyabloMain> dyablo_main = DyabloMainFactory::make_instance(main_name);
 
   return dyablo_main->main(argc, argv);
 
