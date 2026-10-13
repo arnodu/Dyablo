@@ -1,4 +1,4 @@
-import Dyablo
+import dyablo
 
 import math
 import sys
@@ -116,15 +116,15 @@ def main(session):
   # read parameter file and initialize a ConfigMap object
 
   input_file = session.argv[1]
-  configMap = Dyablo.ConfigMap.broadcast_parameters( input_file )
+  configMap = dyablo.ConfigMap.broadcast_parameters( input_file )
 
   #TODO Code units
 
   #####################################
   # Initialize Simulation
 
-  dy_params = Dyablo.Context.parse_parameters(configMap)
-  dy = Dyablo.Context( dy_params )
+  dy_params = dyablo.Context.parse_parameters(configMap)
+  dy = dyablo.Context( dy_params )
   U = dy.user_data
   timers = dy.timers
 
@@ -133,7 +133,7 @@ def main(session):
   timers.get("initial_conditions").start()
   initial_conditions_ids = configMap.getValue("run", "initial_conditions", type=list[str])
   for init_name in initial_conditions_ids:
-    initial_condition = Dyablo.InitialConditionsFactory.make_instance(init_name, dy, configMap)
+    initial_condition = dyablo.InitialConditionsFactory.make_instance(init_name, dy, configMap)
     initial_condition.init(U)
   timers.get("initial_conditions").stop()
 
@@ -143,27 +143,27 @@ def main(session):
   t0 = configMap.getValue("run", "tStart", 0, type=real_t)
 
   # Set Starting values for ScalarData
-  scalar_data = Dyablo.ScalarSimulationData ({
+  scalar_data = dyablo.ScalarSimulationData ({
     "iter":iter_start,
     "time":t0,
     "dt":real_t(1.0)
   })
 
   godunov_updater_id = configMap.getValue("hydro", "update", "HydroUpdate_hancock", type=str)
-  godunov_updater = Dyablo.HyperbolicUpdateFactory.make_instance(godunov_updater_id, dy, configMap)
+  godunov_updater = dyablo.HyperbolicUpdateFactory.make_instance(godunov_updater_id, dy, configMap)
   assert godunov_updater, "Hydro Update not set"
 
   iomanager_id = configMap.getValue("output", "backend", "IOManager_hdf5", type=str)
   enable_output = configMap.getValue("run", "enable_output", True, type=bool)
   if enable_output:
-    io_manager = Dyablo.IOManagerFactory.make_instance(iomanager_id, dy, configMap)
+    io_manager = dyablo.IOManagerFactory.make_instance(iomanager_id, dy, configMap)
   else:
     io_manager = None
 
   iomanager_checkpoint_id = configMap.getValue("output", "checkpoint", "IOManager_checkpoint", type=str)
   enable_checkpoint = configMap.getValue("run", "enable_checkpoint", True, type=bool)
   if enable_checkpoint:
-    io_manager_checkpoint = Dyablo.IOManagerFactory.make_instance(iomanager_checkpoint_id, dy, configMap)
+    io_manager_checkpoint = dyablo.IOManagerFactory.make_instance(iomanager_checkpoint_id, dy, configMap)
   else:
     io_manager_checkpoint = None
 
@@ -171,11 +171,11 @@ def main(session):
   compute_dt_ids = configMap.getValue("dt", "dt_kernel", ["Compute_dt_hydro"], type=list[str])
   assert len(compute_dt_ids) > 0, "dt_kernel should not be empty !"
   for compute_dt_id in compute_dt_ids:
-    compute_dt.append( Dyablo.Compute_dtFactory.make_instance(compute_dt_id, dy, configMap) )
+    compute_dt.append( dyablo.Compute_dtFactory.make_instance(compute_dt_id, dy, configMap) )
 
   refine_condition_id = configMap.getValue("amr", "markers_kernel", "RefineCondition_second_derivative_error", type=str)
   mapUserData_id = configMap.getValue("amr", "remap", "MapUserData_mean", type=str)
-  amr_cycle = Dyablo.AMR_cycle( dy, refine_condition_id, mapUserData_id, configMap )
+  amr_cycle = dyablo.AMR_cycle( dy, refine_condition_id, mapUserData_id, configMap )
 
   mpi_comm = session.get_comm_world()
   rank = mpi_comm.MPI_Comm_rank()
@@ -261,7 +261,7 @@ def main(session):
     ghost_count = min( U.getShape().bx, U.getShape().by, hydro_ghost_count )
 
     def communicate_ghosts( exchange_vars ):
-      Dyablo.communicate_ghosts( dy.get_ghost_comm(ghost_count), U, exchange_vars )
+      dyablo.communicate_ghosts( dy.get_ghost_comm(ghost_count), U, exchange_vars )
 
     timers.get("MPI ghosts").start()
     communicate_ghosts( ["rho","e_tot","rho_vx","rho_vy","rho_vz"] )
@@ -298,7 +298,7 @@ def main(session):
   #####################################
 
 if __name__ == "__main__":
-  # Initializes MPI and Kokkos (like DyabloSession(argc, argv) in C++)
+  # Initializes MPI and Kokkos (like dyabloSession(argc, argv) in C++)
   # session.argv contains the command line without Kokkos arguments (sys.argv is left unchanged)
-  with Dyablo.Session(sys.argv) as session:
+  with dyablo.Session(sys.argv) as session:
     sys.exit(main(session))
