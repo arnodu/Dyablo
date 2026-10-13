@@ -186,7 +186,7 @@ int DyabloMain_hydro::main(int argc, char *argv[])
   Timers& timers = ctx.timers;
   timers.get("Init").start();
   
-  std::shared_ptr<AMRmesh> m_amr_mesh(&ctx.amr_mesh);  
+  AMRmesh& m_amr_mesh = ctx.amr_mesh;
   ForeachCell& m_foreach_cell = ctx.foreach_cell;
   UserData& U = ctx.user_data;
   
@@ -368,8 +368,8 @@ int DyabloMain_hydro::main(int argc, char *argv[])
           if( rank == 0 )
             m_scalar_data.print();
 
-          uint32_t nbOcts = m_amr_mesh->getNumOctants();
-          uint32_t nbGhosts = m_amr_mesh->getNumGhosts();
+          uint32_t nbOcts = m_amr_mesh.getNumOctants();
+          uint32_t nbGhosts = m_amr_mesh.getNumGhosts();
           std::cout << "Mesh - rank " << rank << " octs : " << nbOcts << " (" << nbGhosts << ")" << std::endl;
         }
       }
@@ -420,7 +420,7 @@ int DyabloMain_hydro::main(int argc, char *argv[])
         {
           timers.get("AMR: load-balance").start();
 
-          m_amr_mesh->loadBalance_userdata(m_loadbalance_coherent_levels, U);
+          m_amr_mesh.loadBalance_userdata(m_loadbalance_coherent_levels, U);
           U.distributeAllParticles();
 
           timers.get("AMR: load-balance").stop();
