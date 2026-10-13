@@ -75,6 +75,7 @@ public:
   ForeachParticle foreach_particle;
   UserData user_data;
   std::map<std::tuple<int, bool>, GhostCommunicator> ghost_comms;
+  int ghost_comms_epoch = -1; // amr_mesh epoch when ghost_comms were created
 
 public:
   using Params = DyabloContext_Params;
@@ -87,6 +88,12 @@ public:
 
   GhostCommunicator& get_ghost_comm(int nb_ghosts, bool intermediates = false)
   {
+    // GhostCommunicators are built from the current mesh : discard them when mesh has changed
+    if( ghost_comms_epoch != amr_mesh.getEpoch() )
+    {
+      clear_ghost_comm();
+    }
+
     auto key = std::make_tuple(nb_ghosts, intermediates);
     if( !ghost_comms.contains( key ) )
     {
@@ -94,6 +101,12 @@ public:
       ghost_comms.insert( std::make_pair(key, GhostCommunicator(amr_mesh, user_data.getShape(), nb_ghosts, intermediates, mpi_comm)));
     }
     return ghost_comms.at(key);
+  }
+
+  void clear_ghost_comm()
+  {
+    ghost_comms.clear();
+    ghost_comms_epoch = amr_mesh.getEpoch();
   }
 };
 
@@ -163,6 +176,8 @@ public:
 
     // Backup old mesh
     mapUserData->save_old_mesh(U);
+
+    ctx.clear_ghost_comm();
 
     timers.get("AMR: adapt").start();
     // 1. adapt mesh with mapper enabled

@@ -150,6 +150,9 @@ public:
   void adaptGlobalRefine();
 
   const GhostMap_t& getGhostMap() const;
+
+  /// Incremented each time the mesh is modified (adapt, loadBalance) : objects derived from the mesh are outdated when epoch changes
+  int getEpoch() const;
 };
 
 } // namespace dyablo

@@ -1360,4 +1360,9 @@ const AMRmesh::GhostMap_t& AMRmesh::getGhostMap() const
   return pdata->ghostmap;
 }
 
+int AMRmesh::getEpoch() const
+{
+  return pdata->pmesh_epoch;
+}
+
 } // namespace dyablo

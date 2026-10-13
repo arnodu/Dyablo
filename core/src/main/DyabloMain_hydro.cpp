@@ -420,6 +420,7 @@ int DyabloMain_hydro::main(int argc, char *argv[])
         {
           timers.get("AMR: load-balance").start();
 
+          ctx.clear_ghost_comm();
           m_amr_mesh.loadBalance_userdata(m_loadbalance_coherent_levels, U);
           U.distributeAllParticles();
 
