@@ -133,7 +133,7 @@ def main(session):
   timers.get("initial_conditions").start()
   initial_conditions_ids = configMap.getValue("run", "initial_conditions", type=list[str])
   for init_name in initial_conditions_ids:
-    initial_condition = Dyablo.InitialConditionsFactory.make_instance(dy, init_name)
+    initial_condition = Dyablo.InitialConditionsFactory.make_instance(init_name, dy, configMap)
     initial_condition.init(U)
   timers.get("initial_conditions").stop()
 
@@ -150,20 +150,20 @@ def main(session):
   })
 
   godunov_updater_id = configMap.getValue("hydro", "update", "HydroUpdate_hancock", type=str)
-  godunov_updater = Dyablo.HyperbolicUpdateFactory.make_instance(dy, godunov_updater_id)
+  godunov_updater = Dyablo.HyperbolicUpdateFactory.make_instance(godunov_updater_id, dy, configMap)
   assert godunov_updater, "Hydro Update not set"
 
   iomanager_id = configMap.getValue("output", "backend", "IOManager_hdf5", type=str)
   m_enable_output = configMap.getValue("run", "enable_output", True, type=bool)
   if m_enable_output:
-    io_manager = Dyablo.IOManagerFactory.make_instance(dy, iomanager_id)
+    io_manager = Dyablo.IOManagerFactory.make_instance(iomanager_id, dy, configMap)
   else:
     io_manager = None
 
   iomanager_checkpoint_id = configMap.getValue("output", "checkpoint", "IOManager_checkpoint", type=str)
   m_enable_checkpoint = configMap.getValue("run", "enable_checkpoint", True, type=bool)
   if m_enable_checkpoint:
-    io_manager_checkpoint = Dyablo.IOManagerFactory.make_instance(dy, iomanager_checkpoint_id)
+    io_manager_checkpoint = Dyablo.IOManagerFactory.make_instance(iomanager_checkpoint_id, dy, configMap)
   else:
     io_manager_checkpoint = None
 
@@ -171,7 +171,7 @@ def main(session):
   compute_dt_ids = configMap.getValue("dt", "dt_kernel", ["Compute_dt_hydro"], type=list[str])
   assert len(compute_dt_ids) > 0, "dt_kernel should not be empty !"
   for compute_dt_id in compute_dt_ids:
-    compute_dt.append( Dyablo.Compute_dtFactory.make_instance(dy, compute_dt_id) )
+    compute_dt.append( Dyablo.Compute_dtFactory.make_instance(compute_dt_id, dy, configMap) )
 
   refine_condition_id = configMap.getValue("amr", "markers_kernel", "RefineCondition_second_derivative_error", type=str)
   mapUserData_id = configMap.getValue("amr", "remap", "MapUserData_mean", type=str)
