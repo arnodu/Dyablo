@@ -1,8 +1,108 @@
 import Dyablo
 
+import math
 import sys
 
 real_t = float
+
+class Interval_trigger:
+  """
+  Triggers when variable <var> has increased more than <interval> since last trigger
+  (last trigger is rounded to a multiple of <interval> to avoid drifting)
+  """
+  def __init__( self, var, interval, scalar_data, type ):
+    self.var = var
+    self.type = type
+    self.enabled = interval > 0
+    self.interval = interval
+    if self.enabled:
+      self.last_trigger = self._round_down( scalar_data.get(var, type=type) )
+
+  def _round_down( self, val ):
+    # Same rounding as C++ : integer division for int, std::floor(val/interval) for real_t
+    # (python's float '//' doesn't always give the same result as floor(val/interval))
+    if self.type is int:
+      return (val // self.interval) * self.interval
+    else:
+      return math.floor(val / self.interval) * self.interval
+
+  def trigger( self, scalar_data ):
+    if not self.enabled:
+      return False
+
+    val = scalar_data.get(self.var, type=self.type)
+    if val - self.last_trigger >= self.interval:
+      self.last_trigger = self._round_down( val )
+      return True
+    else:
+      return False
+
+class IterationHandler:
+  """
+  Contains information to determine is specific operations must be executed or not at each timestep
+  ( output, checkpoint, end, ... )
+  """
+  def __init__( self, configMap, scalar_data ):
+    self.output_frequency      = Interval_trigger( "iter", configMap.getValue("run", "output_frequency",        -1, type=int), scalar_data, int )
+    self.checkpoint_frequency  = Interval_trigger( "iter", configMap.getValue("run", "checkpoint_frequency",    -1, type=int), scalar_data, int )
+    self.loadbalance_frequency = Interval_trigger( "iter", configMap.getValue("amr", "load_balancing_frequency", 1000, type=int), scalar_data, int )
+    self.amr_frequency         = Interval_trigger( "iter", configMap.getValue("amr", "cycle_frequency",          1, type=int), scalar_data, int )
+    self.iter_end  = configMap.getValue("run", "nstepmax", 1000, type=int)     # max iteration count (negative => ignored)
+    self.t_end     = configMap.getValue("run", "tEnd", 0.0, type=real_t)       # End value for scalar_data "time"
+    self.use_t_end = configMap.getValue("run", "use_tEnd", self.t_end > 0, type=bool) # enable/disable termination when t_end is reached
+    self.t_end_epsilon = real_t(0)
+    self.output_first_iter = True
+
+    self.output_timeslice     = Interval_trigger( "time", configMap.getValue("run", "output_timeslice",     -1.0, type=real_t), scalar_data, real_t )
+    self.checkpoint_timeslice = Interval_trigger( "time", configMap.getValue("run", "checkpoint_timeslice", -1.0, type=real_t), scalar_data, real_t )
+
+  def stop_criterion( self, scalar_data ):
+    """ return True if end of simulation """
+    iter = scalar_data.get("iter", type=int)
+    time = scalar_data.get("time", type=real_t)
+
+    stop_iter = self.iter_end > 0 and iter >= self.iter_end
+    stop_time = self.use_t_end    and time >= self.t_end - self.t_end_epsilon
+
+    return stop_iter or stop_time
+
+  def output_trigger( self, scalar_data ):
+    """ return True if snapshot output should be executed at this timestep """
+    # Always output first iteration
+    first_iter = self.output_first_iter
+    self.output_first_iter = False
+    # Evaluate both triggers (no short-circuit) : trigger() updates last_trigger
+    frequency_trigger = self.output_frequency.trigger( scalar_data )
+    timeslice_trigger = self.output_timeslice.trigger( scalar_data )
+
+    return first_iter or frequency_trigger or timeslice_trigger
+
+  def checkpoint_trigger( self, scalar_data ):
+    """ return True if checkpoint output should be executed at this timestep """
+    frequency_trigger = self.checkpoint_frequency.trigger( scalar_data )
+    timeslice_trigger = self.checkpoint_timeslice.trigger( scalar_data )
+
+    return frequency_trigger or timeslice_trigger
+
+  def amr_cycle_trigger( self, scalar_data ):
+    """ return True if amr cycle should be executed at this timestep """
+    return self.amr_frequency.trigger( scalar_data )
+
+  def loadbalance_trigger( self, scalar_data ):
+    """ return True if loadbalancing should be executed at this timestep """
+    return self.loadbalance_frequency.trigger( scalar_data )
+
+  def correct_dt_end( self, scalar_data ):
+    """ Correct dt value to avoid overshooting t_end """
+    if self.use_t_end:
+      time = scalar_data.get("time", type=real_t)
+      if time + scalar_data.get("dt", type=real_t) > self.t_end:
+        scalar_data.set("dt", self.t_end - time)
+
+  def next_iter( self, scalar_data ):
+    """ Apply before going to next iteration """
+    scalar_data.set("iter", scalar_data.get("iter", type=int) + 1)
+    scalar_data.set("time", scalar_data.get("time", type=real_t) + scalar_data.get("dt", type=real_t))
 
 # Initializes MPI and Kokkos, and removes Kokkos arguments from sys.argv (like DyabloSession(argc, argv) in C++)
 mpi_session = Dyablo.DyabloSession(sys.argv)
@@ -18,6 +118,8 @@ if len(sys.argv) < 2:
 
 input_file = sys.argv[1]
 configMap = Dyablo.ConfigMap.broadcast_parameters( input_file )
+
+#TODO Code units
 
 #####################################
 # Initialize Simulation
@@ -89,7 +191,7 @@ if rank==0:
 
 m_nlog = configMap.getValue("run", "nlog", 10, type=int)
 m_loadbalance_coherent_levels = configMap.getValue("amr", "loadbalance_coherent_levels", 3, type=int)
-m_iteration_handler = Dyablo.IterationHandler(configMap, m_scalar_data)
+m_iteration_handler = IterationHandler(configMap, m_scalar_data)
 
 # Write last.ini : don't modify ConfigMap after this point
 configMap.lock()
