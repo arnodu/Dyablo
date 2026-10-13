@@ -139,12 +139,12 @@ def main(session):
 
   # Set default value for ndim
   configMap.getValue("mesh", "ndim", 3, type=int)
-  m_iter_start = configMap.getValue("run", "iter_start", 0, type=int)
+  iter_start = configMap.getValue("run", "iter_start", 0, type=int)
   t0 = configMap.getValue("run", "tStart", 0, type=real_t)
 
   # Set Starting values for ScalarData
-  m_scalar_data = Dyablo.ScalarSimulationData ({
-    "iter":m_iter_start,
+  scalar_data = Dyablo.ScalarSimulationData ({
+    "iter":iter_start,
     "time":t0,
     "dt":real_t(1.0)
   })
@@ -154,15 +154,15 @@ def main(session):
   assert godunov_updater, "Hydro Update not set"
 
   iomanager_id = configMap.getValue("output", "backend", "IOManager_hdf5", type=str)
-  m_enable_output = configMap.getValue("run", "enable_output", True, type=bool)
-  if m_enable_output:
+  enable_output = configMap.getValue("run", "enable_output", True, type=bool)
+  if enable_output:
     io_manager = Dyablo.IOManagerFactory.make_instance(iomanager_id, dy, configMap)
   else:
     io_manager = None
 
   iomanager_checkpoint_id = configMap.getValue("output", "checkpoint", "IOManager_checkpoint", type=str)
-  m_enable_checkpoint = configMap.getValue("run", "enable_checkpoint", True, type=bool)
-  if m_enable_checkpoint:
+  enable_checkpoint = configMap.getValue("run", "enable_checkpoint", True, type=bool)
+  if enable_checkpoint:
     io_manager_checkpoint = Dyablo.IOManagerFactory.make_instance(iomanager_checkpoint_id, dy, configMap)
   else:
     io_manager_checkpoint = None
@@ -188,9 +188,9 @@ def main(session):
     print( "Compute dt         : " , " ".join( f"`{name}`" for name in compute_dt_ids ) )
     print( "##########################" )
 
-  m_nlog = configMap.getValue("run", "nlog", 10, type=int)
-  m_loadbalance_coherent_levels = configMap.getValue("amr", "loadbalance_coherent_levels", 3, type=int)
-  m_iteration_handler = IterationHandler(configMap, m_scalar_data)
+  nlog = configMap.getValue("run", "nlog", 10, type=int)
+  loadbalance_coherent_levels = configMap.getValue("amr", "loadbalance_coherent_levels", 3, type=int)
+  iteration_handler = IterationHandler(configMap, scalar_data)
 
   # Write last.ini : don't modify ConfigMap after this point
   configMap.lock()
@@ -214,18 +214,18 @@ def main(session):
 
     # Write output files
     timers.get("outputs").start()
-    if io_manager and m_iteration_handler.output_trigger(m_scalar_data):
+    if io_manager and iteration_handler.output_trigger(scalar_data):
       if rank==0:
-        print( "Output : ", m_scalar_data )
-      io_manager.save_snapshot(U, m_scalar_data)
+        print( "Output : ", scalar_data )
+      io_manager.save_snapshot(U, scalar_data)
     timers.get("outputs").stop()
 
     # Write checkpoint
     timers.get("checkpoint").start()
-    if io_manager_checkpoint and m_iteration_handler.checkpoint_trigger(m_scalar_data):
+    if io_manager_checkpoint and iteration_handler.checkpoint_trigger(scalar_data):
       if rank==0:
-        print( "Checkpoint : ", m_scalar_data )
-      io_manager_checkpoint.save_snapshot(U, m_scalar_data)
+        print( "Checkpoint : ", scalar_data )
+      io_manager_checkpoint.save_snapshot(U, scalar_data)
     timers.get("checkpoint").stop()
 
     # Compute new dt
@@ -233,20 +233,20 @@ def main(session):
     # Getting the smallest timestep according to all the given kernels
     dt = sys.float_info.max
     for dt_kernel in compute_dt:
-      dt_kernel.compute_dt( U, m_scalar_data )
-      loc_dt = m_scalar_data.get("dt", type=real_t)
+      dt_kernel.compute_dt( U, scalar_data )
+      loc_dt = scalar_data.get("dt", type=real_t)
       dt = min(dt, loc_dt)
 
-    m_scalar_data.set("dt", dt)
+    scalar_data.set("dt", dt)
 
     # correct dt if end of simulation
-    m_iteration_handler.correct_dt_end(m_scalar_data)
+    iteration_handler.correct_dt_end(scalar_data)
     timers.get("dt").stop()
 
     # Log Iteration
-    if m_scalar_data.get("iter", type=int) % m_nlog == 0:
+    if scalar_data.get("iter", type=int) % nlog == 0:
       if rank == 0:
-        print( m_scalar_data )
+        print( scalar_data )
 
       nbOcts = dy.amr_mesh.getNumOctants()
       nbGhosts = dy.amr_mesh.getNumGhosts()
@@ -268,23 +268,23 @@ def main(session):
     timers.get("MPI ghosts").stop()
 
     U.new_fields(["rho_next", "e_tot_next", "rho_vx_next", "rho_vy_next", "rho_vz_next"])
-    godunov_updater.update( U, m_scalar_data )
+    godunov_updater.update( U, scalar_data )
     U.move_field( "rho", "rho_next" )
     U.move_field( "e_tot", "e_tot_next" )
     U.move_field( "rho_vx", "rho_vx_next" )
     U.move_field( "rho_vy", "rho_vy_next" )
     U.move_field( "rho_vz", "rho_vz_next" )
 
-    m_iteration_handler.next_iter(m_scalar_data)
+    iteration_handler.next_iter(scalar_data)
 
     # AMR Cycle
-    if m_iteration_handler.amr_cycle_trigger(m_scalar_data):
-      amr_cycle.adapt(U, m_scalar_data)
+    if iteration_handler.amr_cycle_trigger(scalar_data):
+      amr_cycle.adapt(U, scalar_data)
 
     # Load Balancing
-    if m_iteration_handler.loadbalance_trigger(m_scalar_data):
+    if iteration_handler.loadbalance_trigger(scalar_data):
       timers.get("AMR: load-balance").start()
-      dy.amr_mesh.loadBalance_userdata(m_loadbalance_coherent_levels, U)
+      dy.amr_mesh.loadBalance_userdata(loadbalance_coherent_levels, U)
       U.distributeAllParticles()
       timers.get("AMR: load-balance").stop()
 
@@ -292,7 +292,7 @@ def main(session):
     #####################################
     timers.get("TimeLoop").stop()
 
-    finished = m_iteration_handler.stop_criterion( m_scalar_data )
+    finished = iteration_handler.stop_criterion( scalar_data )
 
   # End Timeloop
   #####################################
