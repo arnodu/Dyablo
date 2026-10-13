@@ -26,6 +26,7 @@ option (DYABLO_USE_MPI "Activate / want MPI build" ON)
 option (DYABLO_USE_HDF5 "build HDF5 input/output support" ON)
 option (DYABLO_USE_MPI_CUDA_AWARE_ENFORCED "Some MPI cuda-aware implementation are not well detected; use this to enforce" OFF)
 option (DYABLO_USE_INTERNAL_KOKKOS "Use internal Kokkos from external/kokkos" ON)
+option (DYABLO_ENABLE_PYTHON "Build Python bindings" OFF)
 option (Kokkos_ENABLE_CUDA   "enable Kokkos::Cuda backend" OFF)
 option (Kokkos_ENABLE_HIP   "enable Kokkos::HIP backend" OFF)
 option (Kokkos_ENABLE_SYCL   "enable Kokkos::SyCL backend" OFF)
@@ -191,6 +192,11 @@ add_definitions( -Wall )
 
 add_subdirectory(bin)
 add_subdirectory(src)
+
+# Python bindings (see core/python)
+if (DYABLO_ENABLE_PYTHON)
+  add_subdirectory(python)
+endif()
 
 # Documentation type
 if(DYABLO_BUILD_DOC)

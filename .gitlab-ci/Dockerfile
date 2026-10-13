@@ -17,7 +17,7 @@ RUN export DEBIAN_FRONTEND=noninteractive; apt install -y xvfb
 #See https://github.com/open-mpi/ompi/issues/4948
 ENV OMPI_MCA_btl="^vader"
 
-RUN apt update && apt install -y python3-setuptools python3-pybind11 python3-h5py python3-unyt
+RUN apt update && apt install -y python3-setuptools python3-pybind11 python3-h5py python3-unyt python3-dev python3-pytest
 
 RUN apt update && apt install -y libfftw3-dev libfftw3-double3 libfftw3-single3 libfftw3-long3
 

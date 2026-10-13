@@ -33,6 +33,9 @@ public:
     int main( int argc, char* argv[] );
 };
 
+// Anonymous namespace : DyabloTimeLoop.h also defines a dyablo::IterationHandler (ODR violation otherwise)
+namespace {
+
 /***
  * Contains information to determine is specific operations must be executed or not at each timestep
  * ( output, checkpoint, end, ... )
@@ -129,6 +132,8 @@ public:
     scalar_data.get<real_t>("time")+=scalar_data.get<real_t>("dt");
   }
 };
+
+} // namespace
 
 
 int DyabloMain_hydro::main(int argc, char *argv[])

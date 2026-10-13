@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <iostream>
 #include <sstream>
 #include <map>
 #include <stdexcept>
@@ -59,6 +60,20 @@ public:
     getMap<T>()[name] = v;
   }
 
+  /// Check if variable `name` exists with type T
+  template <typename T> 
+  bool contains( const std::string& name ) const
+  {
+    return getMap<T>().contains(name);
+  }
+
+  /// Remove variable `name` of type T (no-op if absent)
+  template <typename T> 
+  void erase( const std::string& name )
+  {
+    getMap<T>().erase(name);
+  }
+
   template <typename T, typename Func>
   void foreach_var_t(const Func& f)
   {
@@ -74,16 +89,16 @@ public:
     ( foreach_var_t<Ts>(f), ... );
   }
 
-  void print()
+  void print( std::ostream& o = std::cout )
   {
-    std::cout << "scalar_data : ";
+    o << "scalar_data : ";
 
-    foreach_var( [](const std::string& name, auto val)
+    foreach_var( [&](const std::string& name, auto val)
     {
-      std::cout << name << "=" << val << " ";
+      o << name << "=" << val << " ";
     } );
     
-    std::cout << std::endl;
+    o << std::endl;
   }
 
 private:

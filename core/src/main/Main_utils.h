@@ -121,6 +121,16 @@ public:
   }
 };
 
+/**
+ * Create a plugin from Factory_t with the same argument order as the Python bindings :
+ * Factory_t::make_instance( id, configMap, ctx.foreach_cell, ctx.timers, extra... )
+ **/
+template< typename Factory_t, typename... Extra >
+auto make_instance( const std::string& id, DyabloContext& ctx, ConfigMap& configMap, Extra&&... extra )
+{
+  return Factory_t::make_instance( id, configMap, ctx.foreach_cell, ctx.timers, std::forward<Extra>(extra)... );
+}
+
 } //namespace dyablo
 
 

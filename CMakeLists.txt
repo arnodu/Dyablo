@@ -31,6 +31,7 @@ option (DYABLO_ENABLE_UNIT_TESTING "Enable unit testing" OFF)
 option (DYABLO_USE_MPI "Activate / want MPI build" ON)
 option (DYABLO_USE_HDF5 "build HDF5 input/output support" ON)
 option (DYABLO_USE_MPI_CUDA_AWARE_ENFORCED "Some MPI cuda-aware implementation are not well detected; use this to enforce" OFF)
+option (DYABLO_ENABLE_PYTHON "Build Python bindings (dyablo python package)" OFF)
 set( DYABLO_CXX_COMPILER  ${CMAKE_CXX_COMPILER} CACHE STRING "compiler used to build dyablo")
 option (DYABLO_USE_INTERNAL_KOKKOS "Use internal Kokkos from external/kokkos" ON)
 option (Kokkos_ENABLE_CUDA "Enable Kokkos::CUDA backend" OFF)
@@ -87,6 +88,15 @@ if (DYABLO_USE_HDF5)
   )
 endif()
 
+# Python bindings : forward the interpreter so that the module is built for the
+# Python found here (e.g. an active venv/conda, or -DPython_EXECUTABLE=...)
+if (DYABLO_ENABLE_PYTHON)
+  find_package(Python 3.8 REQUIRED COMPONENTS Interpreter Development.Module)
+  list (APPEND DYABLO_CMAKE_ARGS_
+    -DPython_EXECUTABLE=${Python_EXECUTABLE}
+  )
+endif()
+
 # default arguments - common to all platform
 list (APPEND DYABLO_CMAKE_ARGS_
   -DCMAKE_CXX_COMPILER=${DYABLO_CXX_COMPILER}
@@ -96,6 +106,7 @@ list (APPEND DYABLO_CMAKE_ARGS_
   -DDYABLO_USE_MPI=${DYABLO_USE_MPI}
   -DDYABLO_USE_HDF5=${DYABLO_USE_HDF5}
   -DDYABLO_USE_MPI_CUDA_AWARE_ENFORCED=${DYABLO_USE_MPI_CUDA_AWARE_ENFORCED}
+  -DDYABLO_ENABLE_PYTHON=${DYABLO_ENABLE_PYTHON}
   -DDYABLO_USE_INTERNAL_KOKKOS=${DYABLO_USE_INTERNAL_KOKKOS}
   -DKokkos_ENABLE_CUDA=${Kokkos_ENABLE_CUDA}
   -DKokkos_ENABLE_SYCL=${Kokkos_ENABLE_SYCL}

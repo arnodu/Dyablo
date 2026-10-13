@@ -46,6 +46,28 @@ run_and_verify(){
 
 run_and_verify test_sod_2D.ini "validate_sod.py test_sod_2D_main.xmf 1e-2 ../../../sod_2D/sod.png" sod_2D 
 
+# Python main (core/python/examples/dyablo_hydro.py) must match the C++ hydro main
+if [ -d build/dyablo/python/dyablo ]
+then
+    out=python_hydro
+    mkdir $out
+    echo "Testing : python hydro main vs C++ hydro main, logs in artifact $out/run.txt"
+    .gitlab-ci/run_python_acceptance.sh $out &> $out/run.txt
+    if [ $? -eq 0 ]
+    then
+        echo "python hydro main success"
+        success_list+=(${reason_success})
+    else
+        echo "python hydro main fail : see $out/run.txt"
+        err_count=$((err_count+1))
+        success_list+=(${reason_verification_failure})
+    fi
+    tail -n 25 $out/run.txt > $out/verification.txt
+    out_list+=($out)
+    ini_list+=(python_hydro_test_blast_2D_block.ini)
+    run_count=$((run_count+1))
+fi
+
 cd build/dyablo/bin
 python3 ../../../settings/cosmo/zeldovitch_generate_grafic.py
 cd ../../..
