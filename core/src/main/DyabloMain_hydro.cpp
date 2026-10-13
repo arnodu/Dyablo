@@ -174,14 +174,7 @@ int DyabloMain_hydro::main(int argc, char *argv[])
 
   /////////////////////////////////////////
   // Initialize Simulation
-  
-
-  DyabloContext ctx( DyabloContext::Params
-  {
-    .amr_params = AMRmesh::parse_parameters(configMap),
-    .foreach_cell_params = ForeachCell::parse_parameters(configMap),
-    .foreach_particle_params = ForeachParticle::parse_parameters(configMap),
-  });
+  DyabloContext ctx(DyabloContext::parse_parameters(configMap));
 
   Timers& timers = ctx.timers;
   timers.get("Init").start();

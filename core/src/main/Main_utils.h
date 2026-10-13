@@ -79,6 +79,17 @@ public:
 
 public:
   using Params = DyabloContext_Params;
+
+  static Params parse_parameters(ConfigMap& configMap)
+  {
+    return DyabloContext_Params
+    {
+      .amr_params = AMRmesh::parse_parameters(configMap),
+      .foreach_cell_params = ForeachCell::parse_parameters(configMap),
+      .foreach_particle_params = ForeachParticle::parse_parameters(configMap),
+    };
+  }
+
   DyabloContext( const Params& p )
     : amr_mesh( p.amr_params ),
       foreach_cell( amr_mesh, p.foreach_cell_params ),
