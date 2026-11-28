@@ -86,6 +86,7 @@ set( hdf5_src
     ${CMAKE_CURRENT_SOURCE_DIR}/io/IOManager_diagnostics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/init/InitialConditions_restart.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/init/InitialConditions_tiled_restart.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/init/InitialConditions_restart_subdomain.cpp
 )
 # config file reader / ConfigMap / monitoring timer
 add_subdirectory(utils)
