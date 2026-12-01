@@ -83,6 +83,7 @@ set( mpi_src
 set( hdf5_src
     ${CMAKE_CURRENT_SOURCE_DIR}/io/IOManager_hdf5.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/IOManager_checkpoint.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/io/IOManager_cartesian.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/io/IOManager_diagnostics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/init/InitialConditions_restart.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/init/InitialConditions_tiled_restart.cpp
@@ -112,7 +113,7 @@ target_link_libraries( dyablo_plugins PRIVATE dyablo_core )
 if (DYABLO_USE_HDF5)
     #target_link_libraries( dyablo_core PUBLIC HDF5::HDF5 )
     #TODO : properly use all flags with target HDF5::HDF5 (including -D_FORTIFY_SOURCE=2)
-    target_link_libraries( dyablo_plugins PUBLIC ${HDF5_LIBRARIES} )
+    target_link_libraries( dyablo_plugins PUBLIC ${HDF5_LIBRARIES} ${HDF5_HL_LIBRARIES} )
     target_sources( dyablo_plugins PRIVATE ${hdf5_src} )
 endif (DYABLO_USE_HDF5)
 

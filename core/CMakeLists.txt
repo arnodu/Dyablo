@@ -146,7 +146,7 @@ if (DYABLO_USE_MPI)
 endif(DYABLO_USE_MPI)
 
 if (DYABLO_USE_HDF5)
-  find_package(HDF5)
+  find_package(HDF5 COMPONENTS C HL)
   if(HDF5_FOUND)
     include_directories(${HDF5_INCLUDE_DIRS})
     set(my_hdf5_libs hdf5 hdf5_cpp)
