@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <numeric>
 #include <sstream>
 
@@ -26,6 +27,8 @@ namespace dyablo {
  *  - write_variables : comma-separated fields (default : [output] write_variables)
  *  - output_real_type : float or double (default : float)
  *  - max_Mcells : maximum number of output cells, in millions (default : 1024)
+ *  - write_images : when the output is 2D, also write <file>_<field>.bmp for each field (default : true).
+ *    One pixel per cell, y axis up, viridis colormap from the min to the max of the field
  *
  * Output : <outputDir>/<outputPrefix>_cartesian_iter<iter>.h5, one dataset per field with dimensions (z, y, x)
  * where axes with a single cell are dropped, coordinates x, y, z of cell centers attached as dimension scales
@@ -72,6 +75,7 @@ public:
       DYABLO_ASSERT_HOST_RELEASE( real_type == "float" || real_type == "double",
         "output_cartesian/output_real_type should be float or double, got `" << real_type << "`" );
       output_double = ( real_type == "double" );
+      write_images = configMap.getValue<bool>("output_cartesian", "write_images", true);
     }
 
     pos_t box_min, box_max;
@@ -286,6 +290,9 @@ public:
       H5Dclose(coords[d]);
     H5Fclose(file);
 
+    if( write_images && out_axes.size() == 2 && mpi_rank == 0 )
+      write_bmp_images( filename );
+
     timers.get("IOManager_cartesian").stop();
   }
 
@@ -416,6 +423,105 @@ public:
   }
 
 private:
+  /// Read back the 2D datasets of `h5_filename` and write one image per field next to it (serial, on one rank)
+  void write_bmp_images( const std::string& h5_filename ) const
+  {
+    uint32_t height = count[out_axes[0]];
+    uint32_t width = count[out_axes[1]];
+    if( (uint64_t)width*height*3 > std::numeric_limits<int32_t>::max() )
+    {
+      std::cout << "WARNING : IOManager_cartesian : " << width << "x" << height << " is too large for a bmp image, no image written" << std::endl;
+      return;
+    }
+    std::string base = h5_filename.substr( 0, h5_filename.size()-3 ); // Without ".h5"
+    std::vector<double> values( (uint64_t)width*height );
+    hid_t file = H5Fopen(h5_filename.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    for( const std::string& field : fields )
+    {
+      hid_t dataset = H5Dopen2(file, field.c_str(), H5P_DEFAULT);
+      H5Dread(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data());
+      H5Dclose(dataset);
+      write_bmp( base + "_" + field + ".bmp", width, height, values );
+    }
+    H5Fclose(file);
+  }
+
+  /// 24-bit bmp, first row of `values` at the bottom, viridis colormap from min to max
+  static void write_bmp( const std::string& filename, uint32_t width, uint32_t height, const std::vector<double>& values )
+  {
+    double vmin = std::numeric_limits<double>::max(), vmax = std::numeric_limits<double>::lowest();
+    for( double v : values )
+      if( std::isfinite(v) )
+      {
+        vmin = std::min(vmin, v);
+        vmax = std::max(vmax, v);
+      }
+
+    uint32_t row_size = (3*width + 3) & ~3u; // Rows are padded to 4 bytes
+    uint32_t data_size = row_size*height;
+    uint8_t header[54] = {};
+    auto put = [&]( int offset, uint32_t value, int bytes )
+    {
+      for( int i=0; i<bytes; i++ )
+        header[offset+i] = (value >> (8*i)) & 0xff;
+    };
+    header[0] = 'B'; header[1] = 'M';
+    put(2, 54+data_size, 4);   // File size
+    put(10, 54, 4);            // Offset of pixel data
+    put(14, 40, 4);            // BITMAPINFOHEADER size
+    put(18, width, 4);
+    put(22, height, 4);        // Positive height : bottom-up rows
+    put(26, 1, 2);             // Planes
+    put(28, 24, 2);            // Bits per pixel
+    put(34, data_size, 4);
+    // Resolution (pixels per meter) such that the longest side is displayed at 15cm by viewers that use it
+    uint32_t pixels_per_meter = std::max( 1u, (uint32_t)std::lround( std::max(width, height) / 0.15 ) );
+    put(38, pixels_per_meter, 4);
+    put(42, pixels_per_meter, 4);
+
+    std::ofstream out( filename, std::ios::binary );
+    out.write( reinterpret_cast<const char*>(header), sizeof(header) );
+    std::vector<uint8_t> row( row_size, 0 );
+    for( uint32_t j=0; j<height; j++ )
+    {
+      for( uint32_t i=0; i<width; i++ )
+      {
+        double v = values[(uint64_t)j*width + i];
+        uint8_t rgb[3] = {0, 0, 0}; // NaN and inf are black
+        if( std::isfinite(v) )
+        {
+          double t = (vmax > vmin) ? (v-vmin)/(vmax-vmin) : 0.5;
+          viridis( t, rgb );
+        }
+        row[3*i]   = rgb[2]; // bmp pixels are BGR
+        row[3*i+1] = rgb[1];
+        row[3*i+2] = rgb[0];
+      }
+      out.write( reinterpret_cast<const char*>(row.data()), row_size );
+    }
+  }
+
+  /// Polynomial fit of the viridis colormap, t in [0,1]
+  static void viridis( double t, uint8_t rgb[3] )
+  {
+    constexpr double c[7][3] = {
+      { 0.2777273272234177,  0.005407344544966578, 0.3340998053353061 },
+      { 0.1050930431085774,  1.404613529898575,    1.384590162594685  },
+      {-0.3308618287255563,  0.214847559468213,    0.09509516302823659},
+      {-4.634230498983486,  -5.799100973351585,  -19.33244095627987   },
+      { 6.228269936347081,  14.17993336680509,    56.69055260068105   },
+      { 4.776384997670288, -13.74514537774601,   -65.35303263337234   },
+      {-5.435455855934631,   4.645852612178535,   26.3124352495832    } };
+    t = std::clamp( t, 0.0, 1.0 );
+    for( int k=0; k<3; k++ )
+    {
+      double x = c[6][k];
+      for( int p=5; p>=0; p-- )
+        x = c[p][k] + t*x;
+      rgb[k] = (uint8_t)std::lround( 255*std::clamp(x, 0.0, 1.0) );
+    }
+  }
+
   template< typename T >
   static void write_attribute( hid_t location, const char* name, const T& value )
   {
@@ -467,6 +573,7 @@ private:
   std::string output_dir, filename_prefix;
   std::vector<std::string> fields;
   bool output_double;
+  bool write_images;
   int ndim, level_min, level;
   Kokkos::Array<uint32_t,3> block;
   idx3_t first, count;   // Output box in cells at `level` in the whole domain
