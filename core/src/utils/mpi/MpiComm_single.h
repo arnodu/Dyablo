@@ -4,8 +4,11 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <list>
 #include <map>
+
+#include <Kokkos_Core.hpp>
 
 #ifdef DYABLO_USE_MPI
 #include "mpi.h"
@@ -30,6 +33,11 @@ public:
     LAND,
     NUM_OPS
   };
+
+  static constexpr bool is_gpu_aware()
+  {
+    return false;
+  }
 
 private:
   MpiComm_single() : MpiComm_single(0) {}
@@ -108,8 +116,7 @@ private:
   struct PendingMessage
   {
     enum Side { SEND, RECV } side;
-    void* data;
-    size_t size_bytes;
+    std::function<void(void*,size_t)> on_match; // Called when a matching send/recv is posted
   };
 
   // Mutable to allow MPI_Isend/Irecv to still be const
@@ -117,8 +124,12 @@ private:
 
   // If the opposite operation was already posted : copy the buffer and remove it from the pending list.
   // Otherwise : enqueue this operation as pending
-  void match_pending_message( PendingMessage::Side side, std::list<PendingMessage>& pm, void* data, size_t size_bytes ) const
+  template< typename View_t >
+  void match_pending_message( PendingMessage::Side side, std::list<PendingMessage>& pm, const View_t& view ) const
   {
+    using T = typename View_t::non_const_value_type;
+    using MemorySpace = typename View_t::memory_space;
+
     // Find first posted matching send/recv
     auto it = std::find_if( pm.begin(), pm.end(), 
                   [&](const PendingMessage& m){
@@ -127,20 +138,31 @@ private:
     if( it!=pm.end() )
     {
       PendingMessage& m = *it;
-      DYABLO_ASSERT_HOST_RELEASE(m.size_bytes == size_bytes, "Message size mismatch");
-      void* src = (side == PendingMessage::SEND) ? data : m.data;
-      void* dst = (side == PendingMessage::RECV) ? data : m.data;
-      if( dst != src )
-        std::memcpy( dst, src, size_bytes );
-
-      pm.erase(it);
+      // const_cast to allow views to const as send
+      void* data = const_cast<void*>( static_cast<const void*>(view.data()) );
+      m.on_match( data, view.size()*sizeof(T) );
+      pm.erase(it); // Also frees all captured views from on_match
     }
     else 
     {
+      bool is_send = (side == PendingMessage::SEND);
+      auto on_match = [is_send,view]( void* data, size_t size_bytes )
+      {
+        size_t view_size_bytes = view.size()*sizeof(T);
+        size_t send_size_bytes = is_send ? view_size_bytes : size_bytes; 
+        size_t recv_size_bytes = is_send ? size_bytes : view_size_bytes; 
+        DYABLO_ASSERT_HOST_RELEASE( send_size_bytes <= recv_size_bytes, "MPI overflow : send_size > recv_size")
+        
+        size_t sendrecv_count = send_size_bytes/sizeof(T);
+        const T* send_data = is_send ? view.data() : (const T*)data;
+        T* recv_data = is_send ? (T*)data : const_cast<T*>(view.data());
+        Kokkos::View<const T*, MemorySpace> send_view( send_data, sendrecv_count );
+        Kokkos::View<T*, MemorySpace> recv_view( recv_data, sendrecv_count );
+        Kokkos::deep_copy( recv_view, send_view );
+      };
       PendingMessage m{ 
         .side=side, 
-        .data=data, 
-        .size_bytes=size_bytes
+        .on_match=on_match
       };
       pm.push_back(m);
     }    
@@ -148,30 +170,27 @@ private:
 
 public:
 
+  /// @copydoc MpiComm_MPI::MPI_Isend
+  /// @note Can only send to self (dest == 0)
   template <typename Kokkos_View_t>
   MPI_Request_t MPI_Isend(const Kokkos_View_t& view, int dest, int tag) const
   {
     DYABLO_ASSERT_HOST_RELEASE(dest == 0, "MpiComm_single can only send to rank 0");
-    
-    using T = typename Kokkos_View_t::value_type;
-    size_t size_bytes = view.size() * sizeof( T );
-    // Support views containing const types for send
-    void* data = const_cast<void*>( static_cast<const void*>( view.data() ) );
-    match_pending_message( PendingMessage::SEND, pending_messages[tag], data, size_bytes );
+    match_pending_message( PendingMessage::SEND, pending_messages[tag], view );
     return 0;
   }
 
+  /// @copydoc MpiComm_MPI::MPI_Irecv
+  /// @note Can only receive from self (src == 0)
   template <typename Kokkos_View_t>
   MPI_Request_t MPI_Irecv(const Kokkos_View_t& view, int src, int tag) const
   {
     DYABLO_ASSERT_HOST_RELEASE(src == 0, "MpiComm_single can only receive from rank 0");
-    
-    using T = typename Kokkos_View_t::value_type;
-    size_t size_bytes = view.size() * sizeof( T );
-    match_pending_message( PendingMessage::RECV, pending_messages[tag], view.data(), size_bytes );
+    match_pending_message( PendingMessage::RECV, pending_messages[tag], view );
     return 0;
   }
 
+  /// @copydoc MpiComm_MPI::MPI_Waitall
   void MPI_Waitall(int, MPI_Request_t *) const 
   {}
 

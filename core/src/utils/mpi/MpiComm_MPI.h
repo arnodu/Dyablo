@@ -4,19 +4,29 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
+#include <type_traits>
 
+#include <Kokkos_Core.hpp>
 #include "utils/misc/Dyablo_assert.h"
 
 namespace dyablo
 {
 
 /// \brief Object representation of an MPI communicator, backed by a real MPI library.
+template< bool _is_cuda_aware >
 class MpiComm_MPI
 {
 public:
   using MPI_Comm_t = MPI_Comm;
-  using MPI_Request_t = ::MPI_Request;
+
+  /// Request returned by MPI_Isend()/MPI_Irecv(), to complete with MPI_Waitall()
+  struct MPI_Request_t
+  {
+    ::MPI_Request req = MPI_REQUEST_NULL;
+    std::function<void()> on_complete; // Called by MPI_Waitall() when communication is finished
+  };
 
   enum MPI_Op_t
   {
@@ -28,7 +38,26 @@ public:
     NUM_OPS
   };
 
+  /**
+   * @brief Tell if MpiComm can accept raw MPI pointers
+   *  - GPU pointers are allowed in methods that take raw pointers only if is_gpu_aware() == true
+   *  - With raw pointers you need to make your CPU <-> GPU transfers YOURSELF 
+   *                (there is no way to know if a raw pointer is CPU or GPU)
+   *  - Methods that take a Kokkos::View will take care of the deep_copy if is_gpu_aware() == false
+   **/
+  static constexpr bool is_gpu_aware()
+  {
+    return _is_cuda_aware;
+  }
+
 private:
+  // View is in GPU memory and cannot be given directly to MPI : a copy in host memory is needed
+  template <typename Kokkos_View_t>
+  static constexpr bool needs_host_copy()
+  {
+    return !is_gpu_aware() && !Kokkos::SpaceAccessibility<Kokkos::HostSpace, typename Kokkos_View_t::memory_space>::accessible;
+  }
+
   static ::MPI_Op mpi_op(MPI_Op_t op)
   {
     static std::array<::MPI_Op, NUM_OPS> ops{MPI_MIN, MPI_MAX, MPI_SUM, MPI_LOR, MPI_LAND};
@@ -140,27 +169,87 @@ public:
   }
 
 
+  /**
+   * @brief Start sending a contiguous view to rank `dest`
+   *  - No need to fence before : waits for already launched kernels that write to `view`
+   *  - `view` can be in GPU memory, even if is_gpu_aware() == false
+   *  - `view` must not be modified until MPI_Waitall() returns
+   *  - unlike MPI, `view` can be deleted : data is kept until the message is sent
+   *  - send and recv views must have matching value_type and memory_space
+   * @return request to complete with MPI_Waitall()
+   **/
   template <typename Kokkos_View_t>
   MPI_Request_t MPI_Isend(const Kokkos_View_t &view, int dest, int tag) const
   {
-    MPI_Request_t r = MPI_REQUEST_NULL;
-    ::MPI_Isend(view.data(), view.size(), mpi_type<typename Kokkos_View_t::value_type>(),
-                dest, tag, mpi_comm_id, &r);
+    if constexpr( needs_host_copy<Kokkos_View_t>() )
+    {
+      // deep_copy waits for kernels writing to view
+      auto view_host = Kokkos::create_mirror_view(view);
+      Kokkos::deep_copy(view_host, view);
+      MPI_Request_t r = this->MPI_Isend(view_host, dest, tag);
+      r.on_complete = [view_host](){}; // Keep view_host allocated until MPI_Waitall
+      return r;
+    }
+    else
+    {
+      Kokkos::fence("Fence before Irecv");
+      MPI_Request_t r;
+      ::MPI_Isend(view.data(), view.size(), mpi_type<typename Kokkos_View_t::non_const_value_type>(),
+                  dest, tag, mpi_comm_id, &r.req);
+      r.on_complete = [view](){}; // Keep view allocated until MPI_Waitall
     return r;
+    }
   }
 
+  /**
+   * @brief Start receiving a message from rank `source` in a contiguous view
+   *  - No need to fence before : waits for already launched kernels that use `view`
+   *  - `view` can be in GPU memory, even if is_gpu_aware() == false
+   *  - `view` must not be accessed until MPI_Waitall() returns
+   *  - send and recv views must have matching value_type and memory_space
+   * @return request to complete with MPI_Waitall()
+   **/
   template <typename Kokkos_View_t>
   MPI_Request_t MPI_Irecv(const Kokkos_View_t &view, int source, int tag) const
   {
-    MPI_Request_t r = MPI_REQUEST_NULL;
+    if constexpr( needs_host_copy<Kokkos_View_t>() )
+    {
+      auto view_host = Kokkos::create_mirror_view(Kokkos::view_alloc(Kokkos::HostSpace(), Kokkos::WithoutInitializing), view);
+      MPI_Request_t r = this->MPI_Irecv(view_host, source, tag);
+      r.on_complete = [view, view_host](){ Kokkos::deep_copy(view, view_host); };
+      return r;
+    }
+    else
+    {
+      Kokkos::fence("Fence before Irecv");
+      MPI_Request_t r;
     ::MPI_Irecv(view.data(), view.size(), mpi_type<typename Kokkos_View_t::value_type>(),
-                source, tag, mpi_comm_id, &r);
+                  source, tag, mpi_comm_id, &r.req);
+      r.on_complete = [view](){}; // Keep view allocated until MPI_Waitall
     return r;
+    }
   }
 
+  /**
+   * @brief Wait for requests returned by MPI_Isend() and MPI_Irecv()
+   *  - When it returns, received data is available in the views (on host and in new kernels)
+   *    and all the views can be reused
+   *  - Every request must be completed with this method : received data may not be in the view before
+   **/
   void MPI_Waitall(int count, MPI_Request_t *requests) const
   {
-    ::MPI_Waitall(count, requests, MPI_STATUSES_IGNORE);
+    std::vector<::MPI_Request> mpi_requests(count);
+    for (int i = 0; i < count; i++)
+      mpi_requests[i] = requests[i].req;
+
+    ::MPI_Waitall(count, mpi_requests.data(), MPI_STATUSES_IGNORE);
+
+    for (int i = 0; i < count; i++)
+    {
+      if( requests[i].on_complete )
+        requests[i].on_complete();
+      requests[i] = MPI_Request_t{};
+    }
   }
 
 private:

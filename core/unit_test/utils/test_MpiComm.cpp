@@ -32,11 +32,15 @@ protected:
 };
 
 // Test all available implementations of MpiComm
+using Implementations = ::testing::Types<
+  MpiComm_single
 #ifdef DYABLO_USE_MPI
-using Implementations = ::testing::Types<MpiComm_single, MpiComm_MPI>;
-#else
-using Implementations = ::testing::Types<MpiComm_single>;
-#endif
+  ,MpiComm_MPI<false>
+#ifdef MPI_IS_CUDA_AWARE
+  ,MpiComm_MPI<true>
+#endif //MPI_IS_CUDA_AWARE
+#endif //DYABLO_USE_MPI
+>;
 TYPED_TEST_SUITE(Test_MpiComm, Implementations);
 
 TYPED_TEST(Test_MpiComm, Collectives)
@@ -183,35 +187,149 @@ TYPED_TEST(Test_MpiComm, SendRecv)
   test_send_recv<int>(comm);
 }
 
-TYPED_TEST(Test_MpiComm, IsendIrecv_host_tags)
+// Complicated test to check everything fences correctly
+// To shuffle isend/irecv to avoid hiding fences: 
+// - irecv then isend on tag 0 every 2 iterations
+// - isend then irecv on tag 1 every 3 iterations
+// To modify data at the worst time :
+// - Fill send buffers right before isend
+// - Write in recv buffers right before irecv
+// - Delay kernels with a slow kernel to ensure they are not faster than MPI calls
+template <typename View_t, typename View_e, typename Comm>
+void test_isend_irecv_tags_once(const Comm &comm, 
+                          View_t& send0, View_t& send1, 
+                          View_t& recv0, View_t& recv1, 
+                          View_t& delay_data,
+                          int shift, View_e& err_count)
 {
-  const auto &comm = *this->comm;
+  using ExecutionSpace = typename View_t::execution_space;
+  int n = send0.size(); 
+
   const int rank = comm.MPI_Comm_rank();
   const int nproc = comm.MPI_Comm_size();
   const int next = (rank + 1) % nproc;
   const int prev = (rank + nproc - 1) % nproc;
 
-  const int n = 3;
-  Kokkos::View<double *, Kokkos::HostSpace> send0("send0", n), send1("send1", n);
-  Kokkos::View<double *, Kokkos::HostSpace> recv0("recv0", n), recv1("recv1", n);
-  for (int i = 0; i < n; i++)
-  {
-    send0(i) = 100 * rank + i;        // tag 0
-    send1(i) = 100 * rank + 10 + i;   // tag 1
-    recv0(i) = recv1(i) = -1.;
-  }
+  bool comm_0 = (shift%2 == 0);
+  bool comm_1 = (shift%3 == 0);
 
-  typename TypeParam::MPI_Request_t requests[4];
+  auto delay = [&]()
+  {
+    Kokkos::parallel_for( "delay",
+    Kokkos::RangePolicy<ExecutionSpace>(0, delay_data.size()),
+    KOKKOS_LAMBDA( int i )
+    {
+      for(int k=0; k<50; k++)
+        delay_data(i) += Kokkos::log(Kokkos::sqrt(delay_data(i)));
+    });
+  };
+  
+  using Req = typename Comm::MPI_Request_t;
+  std::vector<Req> requests;
   // tag 0 : send posted first, tag 1 : recv posted first
-  requests[0] = comm.MPI_Isend(send0, next, 0);
-  requests[1] = comm.MPI_Irecv(recv1, prev, 1);
-  requests[2] = comm.MPI_Irecv(recv0, prev, 0);
-  requests[3] = comm.MPI_Isend(send1, next, 1);
-  comm.MPI_Waitall(4, requests);
-
-  for (int i = 0; i < n; i++)
+  // Each buffer is written by its own kernel just before its Isend/Irecv :
+  delay();
+  Kokkos::parallel_for( "fill_send0",
+    Kokkos::RangePolicy<ExecutionSpace>(0, n),
+    KOKKOS_LAMBDA( int i )
   {
-    EXPECT_EQ(100 * prev + i, recv0(i));
-    EXPECT_EQ(100 * prev + 10 + i, recv1(i));
+    send0(i) = shift + 100 * rank + i;
+  });
+  if( comm_0 )
+    requests.push_back(comm.MPI_Isend(send0, next, 0));
+  
+  delay();
+  Kokkos::parallel_for( "reset_recv1",
+    Kokkos::RangePolicy<ExecutionSpace>(0, n),
+    KOKKOS_LAMBDA( int i )
+  {
+    recv1(i) = -1;
+  });
+  if( comm_1 )
+    requests.push_back(comm.MPI_Irecv(recv1, prev, 1));
+  
+  delay();
+  Kokkos::parallel_for( "reset_recv0",
+    Kokkos::RangePolicy<ExecutionSpace>(0, n),
+    KOKKOS_LAMBDA( int i )
+  {
+    recv0(i) = -1;
+  });
+  if( comm_0 )
+    requests.push_back(comm.MPI_Irecv(recv0, prev, 0));
+  
+  delay();
+  Kokkos::parallel_for( "fill_send1",
+    Kokkos::RangePolicy<ExecutionSpace>(0, n),
+    KOKKOS_LAMBDA( int i )
+  {
+    send1(i) = shift + 100 * rank + 10 + i;
+  });
+  if( comm_1 )
+    requests.push_back(comm.MPI_Isend(send1, next, 1));
+  
+  
+  comm.MPI_Waitall(requests.size(), requests.data());
+  Kokkos::parallel_reduce( "check",
+    Kokkos::RangePolicy<ExecutionSpace>(0, n),
+    KOKKOS_LAMBDA( int i, int& err_count )
+  {
+    auto check = [&](const double& expected, const double& actual)
+    {
+      if( actual != expected )
+      {
+        //Kokkos::printf("recv0(%d) = %f != %f\n", i, actual, expected);
+        err_count ++;
+      }
+    };
+    if(comm_0)
+      check(shift + 100 * prev + i, recv0(i));
+    if(comm_1)
+      check(shift + 100 * prev + 10 + i, recv1(i));
+  }, err_count);
+
+}
+
+template <typename ExecutionSpace, typename Comm>
+void test_isend_irecv_tags(const Comm &comm, int n, int nrep, int ndelay)
+{
+  Kokkos::View<double *, ExecutionSpace> send0("send0", n), send1("send1", n);
+  Kokkos::View<double *, ExecutionSpace> recv0("recv0", n), recv1("recv1", n);
+  Kokkos::View<double *, ExecutionSpace> delay("delay", ndelay);
+  
+  Kokkos::View<int*, ExecutionSpace> err_count("err_count", nrep);
+
+  for( int r=0; r<nrep; r++ )
+  {
+    auto e_r = Kokkos::subview( err_count, r );
+    test_isend_irecv_tags_once(comm, send0, send1, recv0, recv1, delay, r, e_r);
   }
+
+  auto err_count_host = Kokkos::create_mirror_view(err_count);
+  Kokkos::deep_copy(err_count_host, err_count);
+
+  for( int r=0; r<nrep; r++ )
+    EXPECT_EQ(0, err_count_host(r));
+
+}
+
+
+TYPED_TEST(Test_MpiComm, IsendIrecv_host)
+{
+  test_isend_irecv_tags<Kokkos::DefaultHostExecutionSpace>( *this->comm, 100, 5, 500 );
+}
+
+// Device buffers are passed directly to MPI
+TYPED_TEST(Test_MpiComm, IsendIrecv_device_small)
+{
+  if( std::is_same_v<Kokkos::HostSpace, Kokkos::DefaultMemorySpace> )
+    GTEST_SKIP() << "No device";
+  test_isend_irecv_tags<Kokkos::DefaultExecutionSpace>( *this->comm, 100, 5, 500 );
+}
+
+TYPED_TEST(Test_MpiComm, IsendIrecv_device_slowkernels)
+{
+  if( std::is_same_v<Kokkos::HostSpace, Kokkos::DefaultMemorySpace> )
+    GTEST_SKIP() << "No device";
+  test_isend_irecv_tags<Kokkos::DefaultExecutionSpace>( *this->comm, 100'000, 20, 100'000 );
 }
