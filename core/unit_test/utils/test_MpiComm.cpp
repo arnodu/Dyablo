@@ -335,3 +335,51 @@ TYPED_TEST(Test_MpiComm, IsendIrecv_device_slowkernels)
     GTEST_SKIP() << "No device";
   test_isend_irecv_tags<Kokkos::DefaultExecutionSpace>( *this->comm, 100'000, 20, 100'000 );
 }
+
+// View passed to MPI_Isend is deleted before the message is received
+template <typename ExecutionSpace, typename Comm>
+void test_isend_deleted_view(const Comm &comm)
+{
+  using View_t = Kokkos::View<double *, ExecutionSpace>;
+  const int n = 1'000'000; // Big message : MPI must not copy it to an internal buffer in MPI_Isend
+  const int rank = comm.MPI_Comm_rank();
+  const int nproc = comm.MPI_Comm_size();
+  const int next = (rank + 1) % nproc;
+  const int prev = (rank + nproc - 1) % nproc;
+
+  std::vector<typename Comm::MPI_Request_t> requests;
+  {
+    View_t send("send", n);
+    Kokkos::deep_copy(send, rank);
+    requests.push_back(comm.MPI_Isend(send, next, 0));
+  }
+  // Overwrites the content of `send` if it was deallocated
+  View_t other("other", n);
+  Kokkos::deep_copy(other, -1);
+
+  View_t recv("recv", n);
+  requests.push_back(comm.MPI_Irecv(recv, prev, 0));
+  comm.MPI_Waitall(requests.size(), requests.data());
+
+  int err_count = 0;
+  Kokkos::parallel_reduce( "check",
+    Kokkos::RangePolicy<ExecutionSpace>(0, n),
+    KOKKOS_LAMBDA( int i, int& err_count )
+  {
+    if( recv(i) != prev )
+      err_count++;
+  }, err_count);
+  EXPECT_EQ(0, err_count);
+}
+
+TYPED_TEST(Test_MpiComm, Isend_deleted_view_host)
+{
+  test_isend_deleted_view<Kokkos::DefaultHostExecutionSpace>( *this->comm );
+}
+
+TYPED_TEST(Test_MpiComm, Isend_deleted_view_device)
+{
+  if( std::is_same_v<Kokkos::HostSpace, Kokkos::DefaultMemorySpace> )
+    GTEST_SKIP() << "No device";
+  test_isend_deleted_view<Kokkos::DefaultExecutionSpace>( *this->comm );
+}
