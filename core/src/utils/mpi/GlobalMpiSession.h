@@ -12,6 +12,8 @@
  */
 #pragma once
 
+#include <memory>
+
 #include "MpiComm.h"
 
 namespace dyablo {
@@ -24,6 +26,8 @@ namespace dyablo {
  */
 class GlobalMpiSession
 {
+private:
+  static std::unique_ptr<MpiComm> comm_world;
 public: 
   /// \brief Calls MPI_Init() if DYABLO_USE_MPI is enabled.
   GlobalMpiSession( int* argc, char*** argv );
@@ -32,10 +36,7 @@ public:
   ~GlobalMpiSession();
 
   /// Get MPI_COMM_WORLD communicator
-  static MpiComm& get_comm_world()
-  {
-    return MpiComm::world();
-  }
+  static MpiComm& get_comm_world();
 };
 
 } // namespace dyablo

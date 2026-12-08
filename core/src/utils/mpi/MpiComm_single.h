@@ -39,23 +39,26 @@ public:
     return false;
   }
 
-private:
-  MpiComm_single() : MpiComm_single(0) {}
-
 public:
-  MpiComm_single(MPI_Comm_t mpi_comm_id) : mpi_comm_id(mpi_comm_id) {}
-
-  static MpiComm_single &world()
+  MpiComm_single(MPI_Comm_t id = 0)
+  : mpi_comm_id(id)
   {
     int mpi_size = 1;
 #ifdef DYABLO_USE_MPI
     ::MPI_Comm_size(MPI_COMM_WORLD, &mpi_size);
 #endif
     DYABLO_ASSERT_HOST_RELEASE(mpi_size == 1, "MpiComm_single doesn't support MPI with multiple ranks!")
-
-    static MpiComm_single res;
-    return res;
   }
+
+  ~MpiComm_single()
+  {
+    for( auto [tag, pending_messages] : this->pending_messages )
+    {
+      if( pending_messages.size() > 0 )
+        std::cerr << "WARNING : Destructing MpiComm_single with pending messages on tag " << tag << std::endl;
+    }
+  }
+
 
   MPI_Comm_t getId() const { return mpi_comm_id; }
 
