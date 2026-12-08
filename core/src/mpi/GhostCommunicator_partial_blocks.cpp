@@ -323,6 +323,9 @@ void exchange_ghosts_aux( const GhostCommunicator_partial_blocks::Pdata& pdata, 
 {
   using CellIndex = ForeachCell::CellIndex;
 
+  int tag=0;
+  int mpi_size=pdata.mpi_comm.MPI_Comm_size();
+
   MpiBufferPool& mpi_pool = DyabloSession::get_MpiBufferPool();
 
   uint32_t num_vars = U.nbFields(); // number of vars for each cell
@@ -343,8 +346,27 @@ void exchange_ghosts_aux( const GhostCommunicator_partial_blocks::Pdata& pdata, 
   uint32_t total_send_size = send_iOct.size(), total_recv_size = recv_iOct.size(); // send/recv buffer size (number of cells)    
   uint32_t bx=U.getShape().bx, by=U.getShape().by, bz=U.getShape().bz ; // Block size
 
-  Kokkos::View< real_t* > send_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t* >>( "exchange_ghosts::send_buffer", num_vars*total_send_size );
+  Kokkos::View< real_t* > recv_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t* >>( "exchange_ghosts::recv_buffer", num_vars*total_recv_size );
 
+  // Initiate irecv
+  std::vector<MpiComm::MPI_Request_t> requests_recv;
+  {
+    uint32_t rank_begin = 0;
+    for( int r=0; r<mpi_size; r++ )
+    {
+      uint32_t rank_count = recv_sizes[r];
+      uint32_t rank_end = rank_begin + rank_count;
+      auto rank_subview = Kokkos::subview(recv_buffer, std::pair(rank_begin, rank_end));
+      if( rank_begin < rank_end )
+      {
+        MpiComm::MPI_Request_t req = pdata.mpi_comm.MPI_Irecv(rank_subview, r, tag);
+        requests_recv.push_back(req);
+      }
+      rank_begin += rank_count;
+    }
+  }
+
+  Kokkos::View< real_t* > send_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t* >>( "exchange_ghosts::send_buffer", num_vars*total_send_size );
   Kokkos::parallel_for("exchange_ghosts::pack", total_send_size*num_vars,
     KOKKOS_LAMBDA( uint32_t ipack )
   {
@@ -361,23 +383,27 @@ void exchange_ghosts_aux( const GhostCommunicator_partial_blocks::Pdata& pdata, 
     send_buffer( ipack ) = U.at_ivar( cell_index, ivar );
   });
 
-  Kokkos::View< real_t* > recv_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t* >>( "exchange_ghosts::recv_buffer", num_vars*total_recv_size );
-#ifdef MPI_IS_CUDA_AWARE 
-  Kokkos::fence();
-  pdata.mpi_comm.MPI_Alltoallv( send_buffer.data(), send_sizes.data(), recv_buffer.data(), recv_sizes.data() );
-  Kokkos::fence();
-#else
-  {
-    auto send_buffer_host = Kokkos::create_mirror_view(send_buffer);
-    auto recv_buffer_host = Kokkos::create_mirror_view(recv_buffer);
+  Kokkos::fence("Wait for pack");
 
-    Kokkos::deep_copy(send_buffer_host, send_buffer);
-    pdata.mpi_comm.MPI_Alltoallv( send_buffer_host.data(), send_sizes.data(), recv_buffer_host.data(), recv_sizes.data() );
-    Kokkos::deep_copy(recv_buffer, recv_buffer_host);
-  }  
-#endif
+  // Initiate isend
+  std::vector<MpiComm::MPI_Request_t> requests_send;
+  {    
+    uint32_t rank_begin = 0;
+    for( int r=0; r<mpi_size; r++ )
+    {
+      uint32_t rank_count = send_sizes[r];
+      uint32_t rank_end = rank_begin + rank_count;
+      auto rank_subview = Kokkos::subview(send_buffer, std::pair(rank_begin, rank_end));
+      if( rank_begin < rank_end )
+      {
+        MpiComm::MPI_Request_t req = pdata.mpi_comm.MPI_Isend(rank_subview, r, tag);
+        requests_send.push_back(req);
+      }
+      rank_begin += rank_count;
+    }  
+  }
 
-  mpi_pool.MPI_Free_view( send_buffer );
+  pdata.mpi_comm.MPI_Waitall(requests_recv.size(), requests_recv.data());
 
   Kokkos::parallel_for("exchange_ghosts::unpack", total_recv_size*num_vars,
     KOKKOS_LAMBDA( uint32_t ipack )
@@ -395,7 +421,11 @@ void exchange_ghosts_aux( const GhostCommunicator_partial_blocks::Pdata& pdata, 
     U.at_ivar( cell_index, ivar ) = recv_buffer( ipack );
   });
 
+  Kokkos::fence("Wait for unpack");
   mpi_pool.MPI_Free_view( recv_buffer );
+
+  pdata.mpi_comm.MPI_Waitall((int)requests_send.size(), requests_send.data());
+  mpi_pool.MPI_Free_view( send_buffer );  
 }
 
 template< typename CellArray_t >
