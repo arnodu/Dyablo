@@ -64,8 +64,7 @@ private:
     return ops[op];
   }
 
-  /// Construct MpiComm from MPI_COMM_WORLD
-  MpiComm_MPI() : MpiComm_MPI(MPI_COMM_WORLD) {}
+  
 
 public:
   /// Construct a MpiComm for a given MPI communicator
@@ -76,12 +75,10 @@ public:
     ::MPI_Comm_rank(mpi_comm_id, &mpi_comm_rank);
   }
 
-  /// Get an object representing MPI_COMM_WORLD
-  static MpiComm_MPI &world()
-  {
-    static MpiComm_MPI res;
-    return res;
-  }
+  /// Construct MpiComm from MPI_COMM_WORLD
+  MpiComm_MPI() 
+  : MpiComm_MPI(MPI_COMM_WORLD) 
+  {}
 
   MPI_Comm_t getId() const { return mpi_comm_id; }
 
@@ -197,7 +194,7 @@ public:
       ::MPI_Isend(view.data(), view.size(), mpi_type<typename Kokkos_View_t::non_const_value_type>(),
                   dest, tag, mpi_comm_id, &r.req);
       r.on_complete = [view](){}; // Keep view allocated until MPI_Waitall
-    return r;
+      return r;
     }
   }
 
@@ -223,10 +220,10 @@ public:
     {
       Kokkos::fence("Fence before Irecv");
       MPI_Request_t r;
-    ::MPI_Irecv(view.data(), view.size(), mpi_type<typename Kokkos_View_t::value_type>(),
+      ::MPI_Irecv(view.data(), view.size(), mpi_type<typename Kokkos_View_t::value_type>(),
                   source, tag, mpi_comm_id, &r.req);
       r.on_complete = [view](){}; // Keep view allocated until MPI_Waitall
-    return r;
+      return r;
     }
   }
 

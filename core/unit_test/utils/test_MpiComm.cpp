@@ -1,7 +1,8 @@
 #include "gtest/gtest.h"
 
-#include "utils/mpi/GlobalMpiSession.h"
+#include "utils/mpi/MpiComm.h"
 
+#include <memory>
 #include <type_traits>
 #include <vector>
 #include <Kokkos_Core.hpp>
@@ -25,10 +26,11 @@ protected:
       if (world_size > 1)
         GTEST_SKIP() << "MpiComm_single only supports 1 rank";
     }
-    comm = &Comm::world();
+    comm = std::make_unique<Comm>();
   }
 
-  const Comm *comm = nullptr;
+  // New communicator for each test : a failed test doesn't leave pending messages for the next ones
+  std::unique_ptr<const Comm> comm;
 };
 
 // Test all available implementations of MpiComm
