@@ -2,6 +2,7 @@
 
 #include "utils/misc/Dyablo_assert.h"
 
+#include <any>
 #include <algorithm>
 #include <cstring>
 #include <functional>
@@ -119,6 +120,7 @@ private:
   struct PendingMessage
   {
     enum Side { SEND, RECV } side;
+    std::any execution_space;
     std::function<void(void*,size_t)> on_match; // Called when a matching send/recv is posted
   };
 
@@ -127,11 +129,14 @@ private:
 
   // If the opposite operation was already posted : copy the buffer and remove it from the pending list.
   // Otherwise : enqueue this operation as pending
-  template< typename View_t >
-  void match_pending_message( PendingMessage::Side side, std::list<PendingMessage>& pm, const View_t& view ) const
+  template< typename View_t, typename ExecutionSpace >
+  void match_pending_message( PendingMessage::Side side, std::list<PendingMessage>& pm, const View_t& view, const ExecutionSpace& exec ) const
   {
     using T = typename View_t::non_const_value_type;
     using MemorySpace = typename View_t::memory_space;
+
+    static_assert( Kokkos::SpaceAccessibility<ExecutionSpace, MemorySpace>::accessible,
+                 "ExecutionSpace must be able to access view" );
 
     // Find first posted matching send/recv
     auto it = std::find_if( pm.begin(), pm.end(), 
@@ -143,13 +148,23 @@ private:
       PendingMessage& m = *it;
       // const_cast to allow views to const as send
       void* data = const_cast<void*>( static_cast<const void*>(view.data()) );
+
+      // Check if current exec space is the same as the one used for deep copy in on_match()
+      const ExecutionSpace* pending_exec = std::any_cast<ExecutionSpace>( &m.execution_space );
+      bool same_exec_space = pending_exec && *pending_exec == exec;
+
+      if(!same_exec_space)
+        // Global fence : too restrictive, exec space should be the same for best perf anyway
+        Kokkos::fence("Fence before deep_copy to different exec space");
       m.on_match( data, view.size()*sizeof(T) );
+      if(!same_exec_space)
+        Kokkos::fence("Fence after deep_copy to different exec space");
       pm.erase(it); // Also frees all captured views from on_match
     }
     else 
     {
       bool is_send = (side == PendingMessage::SEND);
-      auto on_match = [is_send,view]( void* data, size_t size_bytes )
+      auto on_match = [is_send,view,exec]( void* data, size_t size_bytes )
       {
         size_t view_size_bytes = view.size()*sizeof(T);
         size_t send_size_bytes = is_send ? view_size_bytes : size_bytes; 
@@ -161,10 +176,11 @@ private:
         T* recv_data = is_send ? (T*)data : const_cast<T*>(view.data());
         Kokkos::View<const T*, MemorySpace> send_view( send_data, sendrecv_count );
         Kokkos::View<T*, MemorySpace> recv_view( recv_data, sendrecv_count );
-        Kokkos::deep_copy( recv_view, send_view );
+        Kokkos::deep_copy( exec, recv_view, send_view );
       };
       PendingMessage m{ 
         .side=side, 
+        .execution_space=exec,
         .on_match=on_match
       };
       pm.push_back(m);
@@ -175,21 +191,21 @@ public:
 
   /// @copydoc MpiComm_MPI::MPI_Isend
   /// @note Can only send to self (dest == 0)
-  template <typename Kokkos_View_t>
-  MPI_Request_t MPI_Isend(const Kokkos_View_t& view, int dest, int tag) const
+  template <typename Kokkos_View_t, typename ExecutionSpace = typename Kokkos_View_t::execution_space>
+  MPI_Request_t MPI_Isend(const Kokkos_View_t& view, int dest, int tag, const ExecutionSpace& exec = ExecutionSpace()) const
   {
     DYABLO_ASSERT_HOST_RELEASE(dest == 0, "MpiComm_single can only send to rank 0");
-    match_pending_message( PendingMessage::SEND, pending_messages[tag], view );
+    match_pending_message( PendingMessage::SEND, pending_messages[tag], view, exec );
     return 0;
   }
 
   /// @copydoc MpiComm_MPI::MPI_Irecv
   /// @note Can only receive from self (src == 0)
-  template <typename Kokkos_View_t>
-  MPI_Request_t MPI_Irecv(const Kokkos_View_t& view, int src, int tag) const
+  template <typename Kokkos_View_t, typename ExecutionSpace = typename Kokkos_View_t::execution_space>
+  MPI_Request_t MPI_Irecv(const Kokkos_View_t& view, int src, int tag, const ExecutionSpace& exec = ExecutionSpace()) const
   {
     DYABLO_ASSERT_HOST_RELEASE(src == 0, "MpiComm_single can only receive from rank 0");
-    match_pending_message( PendingMessage::RECV, pending_messages[tag], view );
+    match_pending_message( PendingMessage::RECV, pending_messages[tag], view, exec );
     return 0;
   }
 

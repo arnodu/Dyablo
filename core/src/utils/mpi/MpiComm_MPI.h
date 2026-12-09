@@ -175,21 +175,22 @@ public:
    *  - send and recv views must have matching value_type and memory_space
    * @return request to complete with MPI_Waitall()
    **/
-  template <typename Kokkos_View_t>
-  MPI_Request_t MPI_Isend(const Kokkos_View_t &view, int dest, int tag) const
+  template <typename Kokkos_View_t, typename ExecutionSpace = typename Kokkos_View_t::execution_space >
+  MPI_Request_t MPI_Isend(const Kokkos_View_t &view, int dest, int tag, const ExecutionSpace& exec = ExecutionSpace()) const
   {
     if constexpr( needs_host_copy<Kokkos_View_t>() )
     {
       // deep_copy waits for kernels writing to view
-      auto view_host = Kokkos::create_mirror_view(view);
-      Kokkos::deep_copy(view_host, view);
+      auto view_host = Kokkos::create_mirror_view(Kokkos::view_alloc(Kokkos::HostSpace(), Kokkos::WithoutInitializing),view);
+      Kokkos::deep_copy(exec, view_host, view);
+      exec.fence("Device2Host -> MPI_Isend");
       MPI_Request_t r = this->MPI_Isend(view_host, dest, tag);
       r.on_complete = [view_host](){}; // Keep view_host allocated until MPI_Waitall
       return r;
     }
     else
     {
-      Kokkos::fence("Fence before Irecv");
+      exec.fence("Fence before Isend");
       MPI_Request_t r;
       ::MPI_Isend(view.data(), view.size(), mpi_type<typename Kokkos_View_t::non_const_value_type>(),
                   dest, tag, mpi_comm_id, &r.req);
@@ -206,19 +207,22 @@ public:
    *  - send and recv views must have matching value_type and memory_space
    * @return request to complete with MPI_Waitall()
    **/
-  template <typename Kokkos_View_t>
-  MPI_Request_t MPI_Irecv(const Kokkos_View_t &view, int source, int tag) const
+  template <typename Kokkos_View_t, typename ExecutionSpace = typename Kokkos_View_t::execution_space >
+  MPI_Request_t MPI_Irecv(const Kokkos_View_t &view, int source, int tag, const ExecutionSpace& exec = ExecutionSpace()) const
   {
     if constexpr( needs_host_copy<Kokkos_View_t>() )
     {
       auto view_host = Kokkos::create_mirror_view(Kokkos::view_alloc(Kokkos::HostSpace(), Kokkos::WithoutInitializing), view);
       MPI_Request_t r = this->MPI_Irecv(view_host, source, tag);
-      r.on_complete = [view, view_host](){ Kokkos::deep_copy(view, view_host); };
+      r.on_complete = [view, view_host, exec](){ 
+        Kokkos::deep_copy(exec, view, view_host); 
+        exec.fence("Fence After Irecv"); // view_host would be freed before copy ends otherwise
+      };
       return r;
     }
     else
     {
-      Kokkos::fence("Fence before Irecv");
+      exec.fence("Fence before Irecv");
       MPI_Request_t r;
       ::MPI_Irecv(view.data(), view.size(), mpi_type<typename Kokkos_View_t::value_type>(),
                   source, tag, mpi_comm_id, &r.req);
