@@ -61,84 +61,104 @@ GhostCommunicator_full_blocks_Pdata init(const AMRmesh::GhostMap_t& gm, bool int
   return pdata;
 }
 
+using Request_t = GhostCommunicator_full_blocks::Request_t;
+
 template< typename CellArray_t >
-void exchange_ghosts_aux( const GhostCommunicator_full_blocks::Pdata& pdata, const CellArray_t& U)
+Request_t exchange_ghosts_aux( const GhostCommunicator_full_blocks::Pdata& pdata, const CellArray_t& U)
 {
   using CellIndex = ForeachCell::CellIndex;
+
+  // Same constraints as GhostCommunicator_partial_blocks's exchange_ghosts_aux if this becomes a parameter
+  Kokkos::DefaultExecutionSpace exec_space;
+
+  int tag=0;
+  int mpi_size=pdata.mpi_comm.MPI_Comm_size();
 
   MpiBufferPool& mpi_pool = DyabloSession::get_MpiBufferPool();
 
   uint32_t num_vars = U.nbFields(); // number of vars for each cell
   uint32_t bx=U.getShape().bx, by=U.getShape().by, bz=U.getShape().bz ; // Block size
   uint32_t nbCellsPerOct = bx*by*bz;
-  
+
   bool intermediates = pdata.intermediates;
 
+  // Number of octants to send to/recv from each rank
+  std::vector<int> send_sizes = pdata.local_iOct_counts;
+  std::vector<int> recv_sizes = pdata.ghost_iOct_counts;
+
+  const Kokkos::View< uint32_t* >& local_iOct = pdata.local_iOcts;
+  const Kokkos::View< uint32_t* >& ghost_iOct = pdata.ghost_iOcts;
+  uint32_t total_iOct_send_count = local_iOct.size();
+  uint32_t total_iOct_recv_count = ghost_iOct.size();
+
+  using Buffer_t = Kokkos::View< real_t***, Kokkos::LayoutLeft >; // (iCell, ivar, iOct)
+  Buffer_t recv_buffer = mpi_pool.MPI_Alloc_view<Buffer_t>( "exchange_ghosts::recv_buffer", nbCellsPerOct, num_vars, total_iOct_recv_count );
+
+  // Initiate irecv
+  std::vector<MpiComm::MPI_Request_t> requests_recv;
+  {
+    uint32_t rank_begin = 0;
+    for( int r=0; r<mpi_size; r++ )
+    {
+      uint32_t rank_count = recv_sizes[r];
+      uint32_t rank_end = rank_begin + rank_count;
+      auto rank_subview = Kokkos::subview(recv_buffer, Kokkos::ALL, Kokkos::ALL, std::pair(rank_begin, rank_end));
+      if( rank_begin < rank_end )
+      {
+        MpiComm::MPI_Request_t req = pdata.mpi_comm.MPI_Irecv(rank_subview, r, tag, exec_space);
+        requests_recv.push_back(req);
+      }
+      rank_begin += rank_count;
+    }
+  }
+
   // Pack
-  Kokkos::View< real_t***, Kokkos::LayoutLeft > send_buffer;
-  { 
-    const Kokkos::View< uint32_t* >& local_iOct = pdata.local_iOcts;
-    uint32_t total_iOct_send_count = local_iOct.size();
-
-    send_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t***, Kokkos::LayoutLeft >>( "exchange_ghosts::send_buffer", nbCellsPerOct, num_vars, total_iOct_send_count );
-
-    Kokkos::parallel_for("exchange_ghosts::pack", total_iOct_send_count*nbCellsPerOct,
-      KOKKOS_LAMBDA( uint32_t ipack )
-    {
-      uint32_t iCell = ipack%nbCellsPerOct;
-      uint32_t iOct_packed = ipack/nbCellsPerOct;
-      uint32_t iOct_local = local_iOct(iOct_packed);
-
-      CellIndex iCell_packed(
-        {.iOct=iOct_local, .isGhost=false, .isIntermediate=intermediates},
-        iCell,
-        bx, by, bz
-      );
-      
-      for( uint32_t ivar=0; ivar<num_vars; ivar++ )
-        send_buffer( iCell, ivar, iOct_packed ) = U.at_ivar(iCell_packed, ivar);
-    });
-  }
-  
-  // MPI comm
-  Kokkos::View< real_t***, Kokkos::LayoutLeft > recv_buffer;
+  Buffer_t send_buffer = mpi_pool.MPI_Alloc_view<Buffer_t>( "exchange_ghosts::send_buffer", nbCellsPerOct, num_vars, total_iOct_send_count );
+  Kokkos::parallel_for("exchange_ghosts::pack",
+    Kokkos::RangePolicy<>( exec_space, 0, total_iOct_send_count*nbCellsPerOct ),
+    KOKKOS_LAMBDA( uint32_t ipack )
   {
-    // Number of values to send are cell_count * num_vars 
-    std::vector<int> send_sizes = pdata.local_iOct_counts;
-    for( auto& v : send_sizes )
-      v*=num_vars*nbCellsPerOct;
-    std::vector<int> recv_sizes = pdata.ghost_iOct_counts;  
-    for( auto& v : recv_sizes )
-      v*=num_vars*nbCellsPerOct;
+    uint32_t iCell = ipack%nbCellsPerOct;
+    uint32_t iOct_packed = ipack/nbCellsPerOct;
+    uint32_t iOct_local = local_iOct(iOct_packed);
 
-    uint32_t total_iOct_recv_count = pdata.ghost_iOcts.size();
+    CellIndex iCell_packed(
+      {.iOct=iOct_local, .isGhost=false, .isIntermediate=intermediates},
+      iCell,
+      bx, by, bz
+    );
 
-    recv_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t***, Kokkos::LayoutLeft >>( "exchange_ghosts::recv_buffer", nbCellsPerOct, num_vars, total_iOct_recv_count );
-#ifdef MPI_IS_CUDA_AWARE 
-    Kokkos::fence();
-    pdata.mpi_comm.MPI_Alltoallv( send_buffer.data(), send_sizes.data(), recv_buffer.data(), recv_sizes.data() );
-    Kokkos::fence();
-#else
+    for( uint32_t ivar=0; ivar<num_vars; ivar++ )
+      send_buffer( iCell, ivar, iOct_packed ) = U.at_ivar(iCell_packed, ivar);
+  });
+
+  // Initiate isend
+  std::vector<MpiComm::MPI_Request_t> requests_send;
+  {
+    uint32_t rank_begin = 0;
+    for( int r=0; r<mpi_size; r++ )
     {
-      // /!\ GPU + non cuda-aware does not use the MPI buffer cache
-      auto send_buffer_host = Kokkos::create_mirror_view(send_buffer);
-      auto recv_buffer_host = Kokkos::create_mirror_view(recv_buffer);
-
-      Kokkos::deep_copy(send_buffer_host, send_buffer);
-      pdata.mpi_comm.MPI_Alltoallv( send_buffer_host.data(), send_sizes.data(), recv_buffer_host.data(), recv_sizes.data() );
-      Kokkos::deep_copy(recv_buffer, recv_buffer_host);
-    }  
-#endif
+      uint32_t rank_count = send_sizes[r];
+      uint32_t rank_end = rank_begin + rank_count;
+      auto rank_subview = Kokkos::subview(send_buffer, Kokkos::ALL, Kokkos::ALL, std::pair(rank_begin, rank_end));
+      if( rank_begin < rank_end )
+      {
+        MpiComm::MPI_Request_t req = pdata.mpi_comm.MPI_Isend(rank_subview, r, tag, exec_space);
+        requests_send.push_back(req);
+      }
+      rank_begin += rank_count;
+    }
   }
 
-  mpi_pool.MPI_Free_view( send_buffer );
-  
-  // Unpack
+  auto& mpi_comm = pdata.mpi_comm;
+
+  auto on_complete = [=,&mpi_pool]() mutable
   {
-    const Kokkos::View< uint32_t* >& ghost_iOct = pdata.ghost_iOcts;
-    uint32_t total_iOct_recv_count = ghost_iOct.size();
-    
-    Kokkos::parallel_for("exchange_ghosts::unpack", total_iOct_recv_count*nbCellsPerOct,
+    mpi_comm.MPI_Waitall(requests_recv.size(), requests_recv.data());
+
+    // Unpack
+    Kokkos::parallel_for("exchange_ghosts::unpack",
+      Kokkos::RangePolicy<>( exec_space, 0, total_iOct_recv_count*nbCellsPerOct ),
       KOKKOS_LAMBDA( uint32_t ipack )
     {
       uint32_t iCell = ipack%nbCellsPerOct;
@@ -150,96 +170,121 @@ void exchange_ghosts_aux( const GhostCommunicator_full_blocks::Pdata& pdata, con
         iCell,
         bx, by, bz
       );
-      
+
       for( uint32_t ivar=0; ivar<num_vars; ivar++ )
         U.at_ivar(iCell_ghost_local, ivar) = recv_buffer( iCell, ivar, iOct_packed );
     });
-  }
 
-  mpi_pool.MPI_Free_view( recv_buffer );
+    mpi_pool.MPI_Free_view( recv_buffer );
+
+    mpi_comm.MPI_Waitall((int)requests_send.size(), requests_send.data());
+    mpi_pool.MPI_Free_view( send_buffer );
+  };
+
+  return Request_t(on_complete);
 }
 
 
 template< typename CellArray_t >
-void reduce_ghosts_aux( const GhostCommunicator_full_blocks::Pdata& pdata, const CellArray_t& U)
+Request_t reduce_ghosts_aux( const GhostCommunicator_full_blocks::Pdata& pdata, const CellArray_t& U)
 {
   // To reduce we send the ghosts that we're supposed to recieve in exchange ghosts
 
   using CellIndex = ForeachCell::CellIndex;
+
+  // Same constraints as GhostCommunicator_partial_blocks's exchange_ghosts_aux if this becomes a parameter
+  Kokkos::DefaultExecutionSpace exec_space;
+
+  int tag=1; // Different from exchange_ghosts_aux to keep exchanges and reductions apart
+  int mpi_size=pdata.mpi_comm.MPI_Comm_size();
 
   MpiBufferPool& mpi_pool = DyabloSession::get_MpiBufferPool();
 
   uint32_t num_vars = U.nbFields(); // number of vars for each cell
   uint32_t bx=U.getShape().bx, by=U.getShape().by, bz=U.getShape().bz ; // Block size
   uint32_t nbCellsPerOct = bx*by*bz;
-  
+
   bool intermediates = pdata.intermediates;
 
-  // Pack
-  Kokkos::View< real_t***, Kokkos::LayoutLeft > send_buffer;
-  { 
-    const Kokkos::View< uint32_t* >& ghost_iOct = pdata.ghost_iOcts;
-    uint32_t total_iOct_send_count = ghost_iOct.size();
+  // Note : sends and recvs are swapped for reduce
 
-    send_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t***, Kokkos::LayoutLeft >>( "reduce_ghosts::send_buffer", nbCellsPerOct, num_vars, total_iOct_send_count );
+  // Number of octants to send to/recv from each rank
+  std::vector<int> send_sizes = pdata.ghost_iOct_counts;
+  std::vector<int> recv_sizes = pdata.local_iOct_counts;
 
-    Kokkos::parallel_for("reduce_ghosts::pack", total_iOct_send_count*nbCellsPerOct,
-      KOKKOS_LAMBDA( uint32_t ipack )
-    {
-      uint32_t iCell = ipack%nbCellsPerOct;
-      uint32_t iOct_packed = ipack/nbCellsPerOct;
-      uint32_t iOct_ghost = ghost_iOct(iOct_packed);
+  const Kokkos::View< uint32_t* >& ghost_iOct = pdata.ghost_iOcts;
+  const Kokkos::View< uint32_t* >& local_iOct = pdata.local_iOcts;
+  uint32_t total_iOct_send_count = ghost_iOct.size();
+  uint32_t total_iOct_recv_count = local_iOct.size();
 
-      CellIndex iCell_ghost(
-        {.iOct=iOct_ghost, .isGhost=true, .isIntermediate=intermediates},
-        iCell,
-        bx, by, bz
-      );
-      
-      for( uint32_t ivar=0; ivar<num_vars; ivar++ )
-        send_buffer( iCell, ivar, iOct_packed ) = U.at_ivar(iCell_ghost, ivar);
-    });
-  }
+  using Buffer_t = Kokkos::View< real_t***, Kokkos::LayoutLeft >; // (iCell, ivar, iOct)
+  Buffer_t recv_buffer = mpi_pool.MPI_Alloc_view<Buffer_t>( "reduce_ghosts::recv_buffer", nbCellsPerOct, num_vars, total_iOct_recv_count );
 
-  // MPI comm
-  Kokkos::View< real_t***, Kokkos::LayoutLeft > recv_buffer;
+  // Initiate irecv
+  std::vector<MpiComm::MPI_Request_t> requests_recv;
   {
-    // Number of values to send are cell_count * num_vars 
-    std::vector<int> send_sizes = pdata.ghost_iOct_counts;
-    for( auto& v : send_sizes )
-      v*=num_vars*nbCellsPerOct;
-    std::vector<int> recv_sizes = pdata.local_iOct_counts;  
-    for( auto& v : recv_sizes )
-      v*=num_vars*nbCellsPerOct;
-
-    uint32_t total_iOct_recv_count = pdata.local_iOcts.size();
-
-    recv_buffer = mpi_pool.MPI_Alloc_view<Kokkos::View< real_t***, Kokkos::LayoutLeft >>( "reduce_ghosts::recv_buffer", nbCellsPerOct, num_vars, total_iOct_recv_count );
-#ifdef MPI_IS_CUDA_AWARE 
-    Kokkos::fence();
-    pdata.mpi_comm.MPI_Alltoallv( send_buffer.data(), send_sizes.data(), recv_buffer.data(), recv_sizes.data() );
-    Kokkos::fence();
-#else
+    uint32_t rank_begin = 0;
+    for( int r=0; r<mpi_size; r++ )
     {
-      // /!\ GPU + non cuda-aware does not use the MPI buffer cache
-      auto send_buffer_host = Kokkos::create_mirror_view(send_buffer);
-      auto recv_buffer_host = Kokkos::create_mirror_view(recv_buffer);
-
-      Kokkos::deep_copy(send_buffer_host, send_buffer);
-      pdata.mpi_comm.MPI_Alltoallv( send_buffer_host.data(), send_sizes.data(), recv_buffer_host.data(), recv_sizes.data() );
-      Kokkos::deep_copy(recv_buffer, recv_buffer_host);
-    }  
-#endif
+      uint32_t rank_count = recv_sizes[r];
+      uint32_t rank_end = rank_begin + rank_count;
+      auto rank_subview = Kokkos::subview(recv_buffer, Kokkos::ALL, Kokkos::ALL, std::pair(rank_begin, rank_end));
+      if( rank_begin < rank_end )
+      {
+        MpiComm::MPI_Request_t req = pdata.mpi_comm.MPI_Irecv(rank_subview, r, tag, exec_space);
+        requests_recv.push_back(req);
+      }
+      rank_begin += rank_count;
+    }
   }
 
-  mpi_pool.MPI_Free_view( send_buffer );
+  // Pack
+  Buffer_t send_buffer = mpi_pool.MPI_Alloc_view<Buffer_t>( "reduce_ghosts::send_buffer", nbCellsPerOct, num_vars, total_iOct_send_count );
+  Kokkos::parallel_for("reduce_ghosts::pack",
+    Kokkos::RangePolicy<>( exec_space, 0, total_iOct_send_count*nbCellsPerOct ),
+    KOKKOS_LAMBDA( uint32_t ipack )
+  {
+    uint32_t iCell = ipack%nbCellsPerOct;
+    uint32_t iOct_packed = ipack/nbCellsPerOct;
+    uint32_t iOct_ghost = ghost_iOct(iOct_packed);
 
-  // Unpack (reduce)
-  { 
-    const Kokkos::View< uint32_t* >& local_iOct = pdata.local_iOcts;
-    uint32_t total_iOct_recv_count = local_iOct.size();
+    CellIndex iCell_ghost(
+      {.iOct=iOct_ghost, .isGhost=true, .isIntermediate=intermediates},
+      iCell,
+      bx, by, bz
+    );
 
-    Kokkos::parallel_for("reduce_ghosts::unpack", total_iOct_recv_count*nbCellsPerOct,
+    for( uint32_t ivar=0; ivar<num_vars; ivar++ )
+      send_buffer( iCell, ivar, iOct_packed ) = U.at_ivar(iCell_ghost, ivar);
+  });
+
+  // Initiate isend
+  std::vector<MpiComm::MPI_Request_t> requests_send;
+  {
+    uint32_t rank_begin = 0;
+    for( int r=0; r<mpi_size; r++ )
+    {
+      uint32_t rank_count = send_sizes[r];
+      uint32_t rank_end = rank_begin + rank_count;
+      auto rank_subview = Kokkos::subview(send_buffer, Kokkos::ALL, Kokkos::ALL, std::pair(rank_begin, rank_end));
+      if( rank_begin < rank_end )
+      {
+        MpiComm::MPI_Request_t req = pdata.mpi_comm.MPI_Isend(rank_subview, r, tag, exec_space);
+        requests_send.push_back(req);
+      }
+      rank_begin += rank_count;
+    }
+  }
+
+  auto& mpi_comm = pdata.mpi_comm;
+
+  auto on_complete = [=,&mpi_pool]() mutable
+  {
+    mpi_comm.MPI_Waitall(requests_recv.size(), requests_recv.data());
+
+    // Unpack (reduce)
+    Kokkos::parallel_for("reduce_ghosts::unpack",
+      Kokkos::RangePolicy<>( exec_space, 0, total_iOct_recv_count*nbCellsPerOct ),
       KOKKOS_LAMBDA( uint32_t ipack )
     {
       uint32_t iCell = ipack%nbCellsPerOct;
@@ -251,7 +296,7 @@ void reduce_ghosts_aux( const GhostCommunicator_full_blocks::Pdata& pdata, const
         iCell,
         bx, by, bz
       );
-      
+
       for( uint32_t ivar=0; ivar<num_vars; ivar++ )
       {
         real_t& local = U.at_ivar(iCell_packed, ivar);
@@ -259,9 +304,14 @@ void reduce_ghosts_aux( const GhostCommunicator_full_blocks::Pdata& pdata, const
         Kokkos::atomic_add( &local, ghost );
       }
     });
-  }
 
-  mpi_pool.MPI_Free_view( recv_buffer );
+    mpi_pool.MPI_Free_view( recv_buffer );
+
+    mpi_comm.MPI_Waitall((int)requests_send.size(), requests_send.data());
+    mpi_pool.MPI_Free_view( send_buffer );
+  };
+
+  return Request_t(on_complete);
 }
 
 // End of each rank's range in a list concatenated by rank (inclusive scan of counts)
@@ -479,48 +529,48 @@ Kokkos::View<uint32_t*> GhostCommunicator_full_blocks::iOcts_send() const
   return pdata->local_iOcts;
 }
 
-void GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor& U) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor& U) const
 {
   DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  exchange_ghosts_aux(*pdata, U);
+  return exchange_ghosts_aux(*pdata, U);
 }
 
-void GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U) const
 {
   DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  exchange_ghosts_aux(*pdata, U);
+  return exchange_ghosts_aux(*pdata, U);
 }
 
-void GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor_fulltree& U) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor_fulltree& U) const
 {
-  exchange_ghosts_aux(*pdata, U);
+  return exchange_ghosts_aux(*pdata, U);
 }
 
-void GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U) const
 {
-  exchange_ghosts_aux(*pdata, U);
+  return exchange_ghosts_aux(*pdata, U);
 }
 
-void GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor& U) const
-{
-  DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  reduce_ghosts_aux(*pdata, U);
-}
-
-void GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor& U) const
 {
   DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  reduce_ghosts_aux(*pdata, U);
+  return reduce_ghosts_aux(*pdata, U);
 }
 
-void GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor_fulltree& U) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U) const
 {
-  reduce_ghosts_aux(*pdata, U);
+  DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
+  return reduce_ghosts_aux(*pdata, U);
 }
 
-void GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor_fulltree& U) const
 {
-  reduce_ghosts_aux(*pdata, U);
+  return reduce_ghosts_aux(*pdata, U);
+}
+
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U) const
+{
+  return reduce_ghosts_aux(*pdata, U);
 }
 
 GhostCommunicator_full_blocks_OctSubset::GhostCommunicator_full_blocks_OctSubset( const GhostCommunicator_full_blocks_OctSubset& o )
@@ -538,48 +588,48 @@ GhostCommunicator_full_blocks_OctSubset::GhostCommunicator_full_blocks_OctSubset
 GhostCommunicator_full_blocks_OctSubset::~GhostCommunicator_full_blocks_OctSubset()
 {}
 
-void GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor& U, const OctSubset& subset ) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor& U, const OctSubset& subset ) const
 {
   DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  exchange_ghosts_aux(subset.pdata->pdata_subset, U);
+  return exchange_ghosts_aux(subset.pdata->pdata_subset, U);
 }
 
-void GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
 {
   DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  exchange_ghosts_aux(subset.pdata->pdata_subset, U);
+  return exchange_ghosts_aux(subset.pdata->pdata_subset, U);
 }
 
-void GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const
 {
-  exchange_ghosts_aux(subset.pdata->pdata_subset, U);
+  return exchange_ghosts_aux(subset.pdata->pdata_subset, U);
 }
 
-void GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::exchange_ghosts_subset( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
 {
-  exchange_ghosts_aux(subset.pdata->pdata_subset, U);
+  return exchange_ghosts_aux(subset.pdata->pdata_subset, U);
 }
 
-void GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor& U, const OctSubset& subset ) const
-{
-  DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  reduce_ghosts_aux(subset.pdata->pdata_subset, U);
-}
-
-void GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor& U, const OctSubset& subset ) const
 {
   DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
-  reduce_ghosts_aux(subset.pdata->pdata_subset, U);
+  return reduce_ghosts_aux(subset.pdata->pdata_subset, U);
 }
 
-void GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
 {
-  reduce_ghosts_aux(subset.pdata->pdata_subset, U);
+  DYABLO_ASSERT_HOST_RELEASE( !this->has_intermediates(), "Trying to exchange intermediates with FieldAccessor without intermediates" );
+  return reduce_ghosts_aux(subset.pdata->pdata_subset, U);
 }
 
-void GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const
 {
-  reduce_ghosts_aux(subset.pdata->pdata_subset, U);
+  return reduce_ghosts_aux(subset.pdata->pdata_subset, U);
+}
+
+GhostCommunicator_full_blocks::Request_t GhostCommunicator_full_blocks::reduce_ghosts_subset( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const
+{
+  return reduce_ghosts_aux(subset.pdata->pdata_subset, U);
 }
 
 } // namespace dyablo
