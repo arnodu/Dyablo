@@ -6,6 +6,7 @@ target_sources (mpiUtils
   PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/GlobalMpiSession.h
   ${CMAKE_CURRENT_SOURCE_DIR}/MpiComm.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/MpiComm_kokkos_comm.h
   )
 #Set target properties
 target_include_directories(mpiUtils
@@ -17,6 +18,10 @@ target_include_directories(mpiUtils
 )
 if( DYABLO_USE_MPI )
   target_link_libraries (mpiUtils PUBLIC MPI::MPI_CXX)
+  if( DYABLO_USE_KOKKOS_COMM )
+    target_link_libraries (mpiUtils PUBLIC KokkosComm::KokkosComm)
+    target_compile_definitions (mpiUtils PUBLIC DYABLO_USE_KOKKOS_COMM)
+  endif()
 endif()
 
 target_link_libraries (mpiUtils PUBLIC Kokkos::kokkos)

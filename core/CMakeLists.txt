@@ -26,11 +26,15 @@ option (DYABLO_USE_MPI "Activate / want MPI build" ON)
 option (DYABLO_USE_HDF5 "build HDF5 input/output support" ON)
 option (DYABLO_USE_MPI_CUDA_AWARE_ENFORCED "Some MPI cuda-aware implementation are not well detected; use this to enforce" OFF)
 option (DYABLO_USE_INTERNAL_KOKKOS "Use internal Kokkos from external/kokkos" ON)
+option (DYABLO_USE_KOKKOS_COMM "Use kokkos-comm (external/kokkos-comm) for MPI point-to-point communications" OFF)
+option (DYABLO_USE_KOKKOS_COMM_NCCL "Enable the NCCL backend of kokkos-comm (requires DYABLO_USE_KOKKOS_COMM and Kokkos_ENABLE_CUDA)" OFF)
 option (Kokkos_ENABLE_CUDA   "enable Kokkos::Cuda backend" OFF)
 option (Kokkos_ENABLE_HIP   "enable Kokkos::HIP backend" OFF)
 option (Kokkos_ENABLE_SYCL   "enable Kokkos::SyCL backend" OFF)
 option (Kokkos_ENABLE_IMPL_CUDA_MALLOC_ASYNC "Use CudaMallocAsync for Kokkos allocations" OFF)
-set    (Kokkos_DIR "Kokkos installation directory or internal source" CACHE PATH ""  )
+set    (Kokkos_DIR "Kokkos installation directory (when DYABLO_USE_INTERNAL_KOKKOS=OFF)" CACHE PATH ""  )
+# Not Kokkos_DIR : find_package(Kokkos) and OVERRIDE_FIND_PACKAGE overwrite Kokkos_DIR in the cache
+set    (DYABLO_INTERNAL_KOKKOS_SOURCE_DIR "${PROJECT_SOURCE_DIR}/../external/kokkos" CACHE PATH "Kokkos sources (when DYABLO_USE_INTERNAL_KOKKOS=ON)" )
 set    (DYABLO_KOKKOS_COMPILE_FLAGS "" CACHE STRING "Compile flags Added to targets including Kokkos (nvccs -G goes here)"   )
 
 
@@ -52,12 +56,18 @@ set( LIBDL_LIBRARY CACHE STRING "LIBDL library" "${CMAKE_DL_LIBS}" )
 # Kokkos
 #####################################################################
 if( DYABLO_USE_INTERNAL_KOKKOS )
-  FetchContent_Declare( kokkos_external
-    SOURCE_DIR ${Kokkos_DIR}
+  set( DYABLO_KOKKOS_FETCHCONTENT_OPTIONS )
+  if( DYABLO_USE_KOKKOS_COMM )
+    # Skip find_package(Kokkos) in Kokkos-comm
+    list( APPEND DYABLO_KOKKOS_FETCHCONTENT_OPTIONS OVERRIDE_FIND_PACKAGE )
+  endif()
+  FetchContent_Declare( Kokkos
+    SOURCE_DIR ${DYABLO_INTERNAL_KOKKOS_SOURCE_DIR}
     EXCLUDE_FROM_ALL
+    ${DYABLO_KOKKOS_FETCHCONTENT_OPTIONS}
   )
   # Import kokkos targets
-  FetchContent_MakeAvailable(kokkos_external)
+  FetchContent_MakeAvailable(Kokkos)
 else( DYABLO_USE_INTERNAL_KOKKOS )
   find_package( Kokkos 3.5 REQUIRED )
   kokkos_check( DEVICES "OpenMP" )
@@ -137,6 +147,36 @@ if(DYABLO_USE_MPI)
 endif(DYABLO_USE_MPI)
 
 #####################################################################
+# Kokkos-comm
+#####################################################################
+if( DYABLO_USE_KOKKOS_COMM )
+  if( NOT DYABLO_USE_MPI )
+    message( FATAL_ERROR "DYABLO_USE_KOKKOS_COMM requires DYABLO_USE_MPI" )
+  endif()
+  if( (Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL) AND NOT MPI_IS_CUDA_AWARE )
+    message( FATAL_ERROR "kokkos-comm gives device buffers directly to MPI : DYABLO_USE_KOKKOS_COMM requires a GPU-aware MPI (see DYABLO_USE_MPI_CUDA_AWARE_ENFORCED)" )
+  endif()
+
+  if( DYABLO_USE_KOKKOS_COMM_NCCL AND NOT Kokkos_ENABLE_CUDA )
+    message( FATAL_ERROR "DYABLO_USE_KOKKOS_COMM_NCCL requires Kokkos_ENABLE_CUDA" )
+  endif()
+
+  set( KokkosComm_ENABLE_MPI ON CACHE BOOL "Build Kokkos Comm with MPI backend" FORCE )
+  # NCCL backend : kokkos-comm finds NCCL (NCCL_ROOT / NCCL_DIR) and CUDAToolkit itself
+  set( KokkosComm_ENABLE_NCCL ${DYABLO_USE_KOKKOS_COMM_NCCL} CACHE BOOL "Build Kokkos Comm with NCCL backend" FORCE )
+  FetchContent_Declare( kokkoscomm
+    SOURCE_DIR ${PROJECT_SOURCE_DIR}/../external/kokkos-comm
+    EXCLUDE_FROM_ALL
+  )
+  FetchContent_MakeAvailable(kokkoscomm)
+  # Workaround : kokkos-comm generates config.hpp in PROJECT_BINARY_DIR,
+  # but declares it in CMAKE_BINARY_DIR (only equal when kokkos-comm is the top-level project)
+  target_include_directories( KokkosComm INTERFACE $<BUILD_INTERFACE:${kokkoscomm_BINARY_DIR}/src> )
+elseif( DYABLO_USE_KOKKOS_COMM_NCCL )
+  message( FATAL_ERROR "DYABLO_USE_KOKKOS_COMM_NCCL requires DYABLO_USE_KOKKOS_COMM" )
+endif( DYABLO_USE_KOKKOS_COMM )
+
+#####################################################################
 # HDF5
 #####################################################################
 # prefer using parallel HDF5 when build with mpi
@@ -213,6 +253,7 @@ message("  C++ Compiler : ${CMAKE_CXX_COMPILER_ID} "
 message("    ${CMAKE_CXX_COMPILER}")
 if (DYABLO_USE_MPI)
   message("  MPI enabled")
+  message("  kokkos-comm enabled : ${DYABLO_USE_KOKKOS_COMM} (NCCL : ${DYABLO_USE_KOKKOS_COMM_NCCL})")
 else(DYABLO_USE_MPI)
   message("  MPI not enabled")
 endif(DYABLO_USE_MPI)

@@ -38,9 +38,15 @@ using Implementations = ::testing::Types<
   MpiComm_single
 #ifdef DYABLO_USE_MPI
   ,MpiComm_MPI<false>
-#ifdef MPI_IS_CUDA_AWARE
-  ,MpiComm_MPI<true>
-#endif //MPI_IS_CUDA_AWARE
+  #ifdef MPI_IS_CUDA_AWARE
+    ,MpiComm_MPI<true>
+    #ifdef DYABLO_USE_KOKKOS_COMM
+      ,MpiComm_kokkos_comm<KokkosComm::MpiSpace>
+      #ifdef KOKKOSCOMM_ENABLE_NCCL
+        ,MpiComm_kokkos_comm<KokkosComm::Experimental::NcclSpace>
+      #endif //KOKKOSCOMM_ENABLE_NCCL
+    #endif //DYABLO_USE_KOKKOS_COMM
+  #endif //MPI_IS_CUDA_AWARE
 #endif //DYABLO_USE_MPI
 >;
 TYPED_TEST_SUITE(Test_MpiComm, Implementations);
