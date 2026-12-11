@@ -3,8 +3,10 @@
 #include <mpi.h>
 
 #include <array>
+#include <span>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 #include <type_traits>
 
@@ -232,10 +234,75 @@ public:
   }
 
   /**
-   * @brief Wait for requests returned by MPI_Isend() and MPI_Irecv()
-   *  - When it returns, received data is available in the views (on host and in new kernels)
-   *    and all the views can be reused
-   *  - Every request must be completed with this method : received data may not be in the view before
+  * @brief Start a non-blocking MPI_Alltoallv on contiguous views
+  *  - No need to fence before : waits for already launched kernels that use the views
+  *  - views must not be modified/accessed until MPI_Waitall() returns
+  * @return request to complete with MPI_Waitall()
+  **/
+  template <typename Kokkos_View_t, typename ExecutionSpace = typename Kokkos_View_t::execution_space >
+  MPI_Request_t MPI_Ialltoallv( const Kokkos_View_t &send_view, std::span<const int> send_counts,
+                                const Kokkos_View_t &recv_view, std::span<const int> recv_counts,
+                                const ExecutionSpace& exec = ExecutionSpace()) const
+  {
+    DYABLO_ASSERT_HOST_RELEASE( (int)send_counts.size() == mpi_comm_size && (int)recv_counts.size() == mpi_comm_size,
+                                "MPI_Ialltoallv : counts must have one element per rank" );
+
+    // MPI needs counts and displacements until completion : copy them and keep them alive in on_complete
+    struct Counts
+    {
+      std::vector<int> send_counts, send_displs, recv_counts, recv_displs;
+    };
+    auto counts = std::make_shared<Counts>( Counts{
+      .send_counts = std::vector<int>( send_counts.begin(), send_counts.end() ),
+      .send_displs = std::vector<int>( mpi_comm_size ),
+      .recv_counts = std::vector<int>( recv_counts.begin(), recv_counts.end() ),
+      .recv_displs = std::vector<int>( mpi_comm_size )
+    });
+    int ssum = 0, rsum = 0;
+    for (int i = 0; i < mpi_comm_size; i++)
+    {
+      counts->send_displs[i] = ssum;
+      counts->recv_displs[i] = rsum;
+      ssum += send_counts[i];
+      rsum += recv_counts[i];
+    }
+
+    auto mpitype = mpi_type<typename Kokkos_View_t::value_type>();
+    MPI_Request_t r;
+
+    if constexpr( needs_host_copy<Kokkos_View_t>() )
+    {
+      auto send_view_host = Kokkos::create_mirror_view( send_view );
+      Kokkos::deep_copy( exec, send_view_host, send_view);
+      exec.fence("Fence before Ialltoallv");
+
+      auto recv_view_host = Kokkos::create_mirror_view( recv_view );
+      
+      ::MPI_Ialltoallv( send_view_host.data(), counts->send_counts.data(), counts->send_displs.data(), mpitype,
+                        recv_view_host.data(), counts->recv_counts.data(), counts->recv_displs.data(), mpitype,
+                        mpi_comm_id, &r.req);
+      r.on_complete = [ counts, send_view_host, recv_view_host, recv_view, exec](){ 
+        Kokkos::deep_copy(exec, recv_view, recv_view_host); 
+        exec.fence("Fence After Ialltoallv"); // send_view_host, recv_view_host, ... would be freed before copy ends otherwise
+      };
+    }
+    else 
+    {
+      exec.fence( "Fence before Ialltoallv" );
+      ::MPI_Ialltoallv( send_view.data(), counts->send_counts.data(), counts->send_displs.data(), mpitype,
+                        recv_view.data(), counts->recv_counts.data(), counts->recv_displs.data(), mpitype,
+                        mpi_comm_id, &r.req);
+      // Keep counts and views allocated until MPI_Waitall
+      r.on_complete = [counts, send_view, recv_view](){};
+    } 
+    return r;   
+  }
+
+  /**
+   * @brief Wait for requests returned by MPI_Isend(), MPI_Irecv() and MPI_Ialltoallv()
+   * When it returns, received data is available in the executionspace given for receive
+   * and the buffers can be reused in that executionspace
+   * This may not fence the executionspace
    **/
   void MPI_Waitall(int count, MPI_Request_t *requests) const
   {
@@ -252,7 +319,6 @@ public:
       requests[i] = MPI_Request_t{};
     }
   }
-
 private:
   template <typename T>
   static MPI_Datatype mpi_type()

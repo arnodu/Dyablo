@@ -8,6 +8,8 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <span>
+#include <utility>
 
 #include <Kokkos_Core.hpp>
 
@@ -206,6 +208,24 @@ public:
   {
     DYABLO_ASSERT_HOST_RELEASE(src == 0, "MpiComm_single can only receive from rank 0");
     match_pending_message( PendingMessage::RECV, pending_messages[tag], view, exec );
+    return 0;
+  }
+
+  /// @copydoc MpiComm_MPI::MPI_Ialltoallv
+  /// @note With a single rank, this copies send_view into recv_view
+  template <typename Send_View_t, typename Recv_View_t, typename ExecutionSpace = typename Send_View_t::execution_space>
+  MPI_Request_t MPI_Ialltoallv( const Send_View_t& send_view, std::span<const int> send_counts,
+                                const Recv_View_t& recv_view, std::span<const int> recv_counts,
+                                const ExecutionSpace& exec = ExecutionSpace()) const
+  {
+    DYABLO_ASSERT_HOST_RELEASE( send_counts.size() == 1 && recv_counts.size() == 1, "MpiComm_single : counts must have one element (one rank)" );
+    DYABLO_ASSERT_HOST_RELEASE( send_counts[0] == recv_counts[0], "MPI_Ialltoallv : send count (" << send_counts[0] << ") != recv count (" << recv_counts[0] << ")" );
+    int count = send_counts[0];
+    DYABLO_ASSERT_HOST_RELEASE( count == (int)send_view.size() && count == (int)recv_view.size(), "MPI_Ialltoallv : count does not match view" ); 
+    if( count > 0 )
+    {
+       Kokkos::deep_copy( exec, recv_view, send_view );
+    }
     return 0;
   }
 
