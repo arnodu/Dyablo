@@ -49,31 +49,44 @@ public:
   }
 
   using OctSubset = typename Impl::OctSubset;
+  using Request_t = typename Impl::Request_t;
 
   /***
    * Send ghosts cells for the selected Fields in the accessor
    * Ghosts from other fields in UserData WILL NOT be modified
    * Cells at a distance greater than ghost_count from the local domain have undefined value
    * (they may be exchanged or not depending on the backend)
+   * Pack/Unpack kernels are launched on DefaultExecutionSpace()
+   * 
+   * Request_t is used for non-blocking communications,
+   * if ignored wait() is called right away
+   * Between exchange_ghosts() and request.wait() :
+   * - Don't launch kernels using ghosts
+   * - Don't launch kernels modifying local cells
+   * - Don't allocate/deallocate fields
+   * (Launch dependant kernels on DefaultExecutionSpace())
+   * All processes must start their communications (exchange_ghosts(), reduce_ghosts(), ...) in the same order.
+   * They can be waited for in any order.
    ***/
-  void exchange_ghosts( const UserData::FieldAccessor& U ) const
+  Request_t exchange_ghosts( const UserData::FieldAccessor& U ) const
   {
-    Impl::exchange_ghosts(U);
+    return Impl::exchange_ghosts(U);
   }
 
   /***
    * Send ghosts cells for all fields in the CellArray
    * Cells at a distance greater than ghost_count from the local domain have undefined value
    * (they may be exchanged or not depending on the backend)
+   * Non-blocking : same rules as exchange_ghosts( const UserData::FieldAccessor& )
    ***/
-  void exchange_ghosts( const ForeachCell::CellArray_global_ghosted& U ) const
+  Request_t exchange_ghosts( const ForeachCell::CellArray_global_ghosted& U ) const
   {
-    Impl::exchange_ghosts(U);
+    return Impl::exchange_ghosts(U);
   }
 
-  void exchange_ghosts_subset( const UserData::FieldAccessor& U, const OctSubset& subset ) const
+  Request_t exchange_ghosts_subset( const UserData::FieldAccessor& U, const OctSubset& subset ) const
   {
-    Impl::exchange_ghosts_subset(U, subset);
+    return Impl::exchange_ghosts_subset(U, subset);
   }
 
 
@@ -84,15 +97,18 @@ public:
    * Other fields from UserData WILL NOT be modified
    * Ghost Cells un neighboring blocks at a distance greater than ghost_count from 
    * the local domain may or may not be exchanged depending on the backend, be sure to set them to zero
+   *
+   * Non-blocking : same rules as exchange_ghosts regarding Request_t
    ***/
-  void reduce_ghosts( UserData::FieldAccessor& U ) const
+  Request_t reduce_ghosts( UserData::FieldAccessor& U ) const
   {
-    Impl::reduce_ghosts(U);
+    return Impl::reduce_ghosts(U);
   }
 
-  void reduce_ghosts( ForeachCell::CellArray_global_ghosted& U ) const
+  /// Non-blocking : same rules as reduce_ghosts( UserData::FieldAccessor& )
+  Request_t reduce_ghosts( ForeachCell::CellArray_global_ghosted& U ) const
   {
-    Impl::reduce_ghosts(U);
+    return Impl::reduce_ghosts(U);
   }
 
 };

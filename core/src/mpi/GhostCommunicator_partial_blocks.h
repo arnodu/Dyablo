@@ -2,6 +2,7 @@
 
 #include "user_data/UserData.h"
 #include "user_data/FieldAccessor.h"
+#include "GhostCommunicator_Request.h"
 
 namespace dyablo {
 
@@ -33,6 +34,9 @@ public:
     GhostCommunicator_partial_blocks( const AMRmesh& amr_mesh, const ForeachCell::CellArray_global_ghosted::Shape_t& shape, uint32_t ghost_count, bool intermediates=false, const MpiComm& mpi_comm = GlobalMpiSession::get_comm_world() );
     ~GhostCommunicator_partial_blocks();
 
+    /// Pending communication returned by exchange_ghosts() and reduce_ghosts()
+    using Request_t = GhostCommunicator_Request;
+
     bool has_intermediates() const;
 
     /// @copydoc GhostCommunicator_impl::unique_name
@@ -47,50 +51,50 @@ public:
     // are converted to FieldAccessor_default_or_dynamic_t and communicated by the non-template overloads
 
     template< FieldAccessor_dynamic_convertible Array_t >
-    void exchange_ghosts( const Array_t& U ) const
+    Request_t exchange_ghosts( const Array_t& U ) const
     {
       FieldAccessor_default_or_dynamic_t<Array_t> U_converted( U );
-      exchange_ghosts( U_converted );
+      return exchange_ghosts( U_converted );
     }
-    void exchange_ghosts( const UserData::FieldAccessor& U ) const;
-    void exchange_ghosts( const UserData::FieldAccessor_fulltree& U ) const;
-    void exchange_ghosts( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U ) const;
-    void exchange_ghosts( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U ) const;
+    Request_t exchange_ghosts( const UserData::FieldAccessor& U ) const;
+    Request_t exchange_ghosts( const UserData::FieldAccessor_fulltree& U ) const;
+    Request_t exchange_ghosts( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U ) const;
+    Request_t exchange_ghosts( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U ) const;
 
     using OctSubset = GhostCommunicator_partial_blocks_OctSubset;
 
     template< FieldAccessor_dynamic_convertible Array_t >
-    void exchange_ghosts_subset( const Array_t& U, const OctSubset& subset ) const
+    Request_t exchange_ghosts_subset( const Array_t& U, const OctSubset& subset ) const
     {
       FieldAccessor_default_or_dynamic_t<Array_t> U_converted( U );
-      exchange_ghosts_subset( U_converted, subset );
+      return exchange_ghosts_subset( U_converted, subset );
     }
-    void exchange_ghosts_subset( const UserData::FieldAccessor& U, const OctSubset& subset ) const;
-    void exchange_ghosts_subset( const UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const;
-    void exchange_ghosts_subset( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
-    void exchange_ghosts_subset( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
+    Request_t exchange_ghosts_subset( const UserData::FieldAccessor& U, const OctSubset& subset ) const;
+    Request_t exchange_ghosts_subset( const UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const;
+    Request_t exchange_ghosts_subset( const UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
+    Request_t exchange_ghosts_subset( const UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
 
     template< FieldAccessor_dynamic_convertible Array_t >
-    void reduce_ghosts( Array_t& U ) const
+    Request_t reduce_ghosts( Array_t& U ) const
     {
       FieldAccessor_default_or_dynamic_t<Array_t> U_converted( U );
-      reduce_ghosts( U_converted );
+      return reduce_ghosts( U_converted );
     }
-    void reduce_ghosts( UserData::FieldAccessor& U ) const;
-    void reduce_ghosts( UserData::FieldAccessor_fulltree& U ) const;
-    void reduce_ghosts( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U ) const;
-    void reduce_ghosts( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U ) const;
+    Request_t reduce_ghosts( UserData::FieldAccessor& U ) const;
+    Request_t reduce_ghosts( UserData::FieldAccessor_fulltree& U ) const;
+    Request_t reduce_ghosts( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U ) const;
+    Request_t reduce_ghosts( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U ) const;
 
     template< FieldAccessor_dynamic_convertible Array_t >
-    void reduce_ghosts_subset( Array_t& U, const OctSubset& subset ) const
+    Request_t reduce_ghosts_subset( Array_t& U, const OctSubset& subset ) const
     {
       FieldAccessor_default_or_dynamic_t<Array_t> U_converted( U );
-      reduce_ghosts_subset( U_converted, subset );
+      return reduce_ghosts_subset( U_converted, subset );
     }
-    void reduce_ghosts_subset( UserData::FieldAccessor& U, const OctSubset& subset ) const;
-    void reduce_ghosts_subset( UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const;
-    void reduce_ghosts_subset( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
-    void reduce_ghosts_subset( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
+    Request_t reduce_ghosts_subset( UserData::FieldAccessor& U, const OctSubset& subset ) const;
+    Request_t reduce_ghosts_subset( UserData::FieldAccessor_fulltree& U, const OctSubset& subset ) const;
+    Request_t reduce_ghosts_subset( UserData::FieldAccessor_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
+    Request_t reduce_ghosts_subset( UserData::FieldAccessor_fulltree_impl<DYNAMIC_FIELD_COUNT>& U, const OctSubset& subset ) const;
 
 //private:
     using Pdata = GhostCommunicator_partial_blocks_Pdata;
