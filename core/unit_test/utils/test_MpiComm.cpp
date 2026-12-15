@@ -38,9 +38,9 @@ using Implementations = ::testing::Types<
   MpiComm_single
 #ifdef DYABLO_USE_MPI
   ,MpiComm_MPI<false>
-#ifdef MPI_IS_CUDA_AWARE
-  ,MpiComm_MPI<true>
-#endif //MPI_IS_CUDA_AWARE
+  #ifdef MPI_IS_CUDA_AWARE
+    ,MpiComm_MPI<true>
+  #endif //MPI_IS_CUDA_AWARE
 #endif //DYABLO_USE_MPI
 >;
 TYPED_TEST_SUITE(Test_MpiComm, Implementations);
@@ -157,6 +157,108 @@ TYPED_TEST(Test_MpiComm, Alltoall)
   for (int src = 0; src < nproc; src++)
     for (int i = 0; i < n; i++)
       EXPECT_EQ(src * 100 + rank * 10 + i, recv[src * n + i]);
+}
+
+template <typename View_t, typename Comm>
+void test_IAlltoallv_view(const Comm &comm)
+{
+  using Exec = typename View_t::execution_space;
+  using Request_t = typename Comm::MPI_Request_t;
+
+  int N = 100000;
+
+  const int rank = comm.MPI_Comm_rank();
+  const int nproc = comm.MPI_Comm_size();
+
+  auto val = KOKKOS_LAMBDA(int src, int dst, int i)
+  {
+    return 1000 * src + 100 * dst + 10 * i;
+  };
+
+  std::vector<int> sendcounts(nproc, N*(rank + 1)), recvcounts(nproc);
+  int send_total = N * (rank + 1) * nproc, recv_total = 0;
+  for (int r = 0; r < nproc; r++)
+  {
+    recvcounts[r] = N * (r + 1);
+    recv_total += N * (r + 1);
+  }
+  View_t send1("send1", send_total), recv1("recv1", recv_total);
+  View_t send2("send2", send_total), recv2("recv2", recv_total);
+  
+  // Two independent instances, to check that each Ialltoallv waits for its own kernels
+  auto [exec1, exec2] = Kokkos::Experimental::partition_space(Exec(), 1, 1);
+  Kokkos::deep_copy( exec1, recv1, -1 );  
+  Kokkos::deep_copy( exec2, recv2, -2 );  
+  Kokkos::parallel_for( "init_send1", Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2>>( exec1, {0,0}, {N*(rank+1), nproc}),
+    KOKKOS_LAMBDA( int i, int dest )
+  {
+    send1(dest * N * (rank + 1) + i) = val( rank, dest, i )+1;
+  });
+  Kokkos::parallel_for( "init_send2", Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2>>( exec2, {0,0}, {N*(rank+1), nproc}),
+    KOKKOS_LAMBDA( int i, int dest )
+  {
+    send2(dest * N * (rank + 1) + i) = val( rank, dest, i )+2;
+  });
+
+  Request_t req[2];
+  req[0] = comm.MPI_Ialltoallv(send1, sendcounts, recv1, recvcounts, exec1);
+  req[1] = comm.MPI_Ialltoallv(send2, sendcounts, recv2, recvcounts, exec2);
+
+  comm.MPI_Waitall(2, req);
+
+  // Send buffers can be reused after MPI_Waitall : overwriting them must not change recv
+  Kokkos::deep_copy( exec1, send1, -11 );
+  Kokkos::deep_copy( exec2, send2, -12 );
+
+  using ErrCount_t = Kokkos::View<int, typename View_t::memory_space>;
+  ErrCount_t err_count1("err_count1");
+  Kokkos::parallel_reduce( "check1", Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2>>( exec1, {0,0}, {N*nproc, nproc}),
+    KOKKOS_LAMBDA( int i, int src, int& err_count )
+  {
+    if( i < N*(src + 1) )
+    {
+      int src_begin = (N*src*(src+1)) / 2;
+      if( recv1(src_begin + i) != val(src, rank, i )+1 )
+        err_count++;
+    }
+
+  }, err_count1);
+  ErrCount_t err_count2("err_count2");
+  Kokkos::parallel_reduce( "check2", Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2>>( exec2, {0,0}, {N*nproc, nproc}),
+    KOKKOS_LAMBDA( int i, int src, int& err_count )
+  {
+    if( i < N*(src + 1) )
+    {
+      int src_begin = (N*src*(src+1)) / 2;
+      if( recv2(src_begin + i) != val(src, rank, i )+2 )
+        err_count++;
+    }
+
+  }, err_count2);
+
+  auto err_count1_host = Kokkos::create_mirror_view(err_count1);
+  Kokkos::deep_copy(exec1, err_count1_host, err_count1);
+  auto err_count2_host = Kokkos::create_mirror_view(err_count2);
+  Kokkos::deep_copy(exec2, err_count2_host, err_count2);
+  exec1.fence();
+  exec2.fence();
+
+  EXPECT_EQ(0, err_count1_host());
+  EXPECT_EQ(0, err_count2_host());
+}
+
+TYPED_TEST(Test_MpiComm, IAlltoallv_view_host)
+{
+  const auto &comm = *this->comm;
+  using View_double_host = Kokkos::View<double*, Kokkos::DefaultHostExecutionSpace>;
+  test_IAlltoallv_view<View_double_host>(comm);
+}
+
+TYPED_TEST(Test_MpiComm, IAlltoallv_view_device)
+{
+  const auto &comm = *this->comm;
+  using View_double_device = Kokkos::View<double*, Kokkos::DefaultExecutionSpace>;
+  test_IAlltoallv_view<View_double_device>(comm);
 }
 
 
