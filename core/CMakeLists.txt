@@ -26,6 +26,7 @@ option (DYABLO_USE_MPI "Activate / want MPI build" ON)
 option (DYABLO_USE_HDF5 "build HDF5 input/output support" ON)
 option (DYABLO_USE_MPI_CUDA_AWARE_ENFORCED "Some MPI cuda-aware implementation are not well detected; use this to enforce" OFF)
 option (DYABLO_USE_INTERNAL_KOKKOS "Use internal Kokkos from external/kokkos" ON)
+option (DYABLO_USE_NCCL "Enable the NCCL backend for MpiComm (requires Kokkos_ENABLE_CUDA)" OFF)
 option (Kokkos_ENABLE_CUDA   "enable Kokkos::Cuda backend" OFF)
 option (Kokkos_ENABLE_HIP   "enable Kokkos::HIP backend" OFF)
 option (Kokkos_ENABLE_SYCL   "enable Kokkos::SyCL backend" OFF)
@@ -136,6 +137,21 @@ if(DYABLO_USE_MPI)
   endif ( MPI_IS_CUDA_AWARE )
 endif(DYABLO_USE_MPI)
 
+
+if( DYABLO_USE_NCCL )
+  if( NOT DYABLO_USE_MPI )
+    message( FATAL_ERROR "DYABLO_USE_NCCL requires DYABLO_USE_MPI" )
+  endif()
+  if( NOT Kokkos_ENABLE_CUDA )
+    message( FATAL_ERROR "DYABLO_USE_NCCL requires Kokkos_ENABLE_CUDA" )
+  endif()
+  if( NOT MPI_IS_CUDA_AWARE )
+    message( FATAL_ERROR "DYABLO_USE_NCCL requires MPI_IS_CUDA_AWARE" )
+  endif()
+
+  find_package(NCCL REQUIRED)
+endif()
+
 #####################################################################
 # HDF5
 #####################################################################
@@ -213,6 +229,7 @@ message("  C++ Compiler : ${CMAKE_CXX_COMPILER_ID} "
 message("    ${CMAKE_CXX_COMPILER}")
 if (DYABLO_USE_MPI)
   message("  MPI enabled")
+  message("  NCCL enabled : ${DYABLO_USE_NCCL}")
 else(DYABLO_USE_MPI)
   message("  MPI not enabled")
 endif(DYABLO_USE_MPI)

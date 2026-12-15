@@ -17,6 +17,10 @@ target_include_directories(mpiUtils
 )
 if( DYABLO_USE_MPI )
   target_link_libraries (mpiUtils PUBLIC MPI::MPI_CXX)
+  if( DYABLO_USE_NCCL )
+    target_link_libraries (mpiUtils PUBLIC NCCL::NCCL)
+    target_compile_definitions (mpiUtils PUBLIC DYABLO_USE_NCCL)
+  endif()
 endif()
 
 target_link_libraries (mpiUtils PUBLIC Kokkos::kokkos)

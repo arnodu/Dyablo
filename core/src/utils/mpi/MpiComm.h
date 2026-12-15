@@ -15,7 +15,11 @@ namespace dyablo
 /// MpiComm is the MPI-backed communicator when built with MPI, a single-process stand-in otherwise
 #ifdef DYABLO_USE_MPI
   #ifdef MPI_IS_CUDA_AWARE
-    using MpiComm = MpiComm_MPI<true>;
+    #ifdef DYABLO_USE_NCCL
+      using MpiComm = MpiComm_NCCL;
+    #else
+      using MpiComm = MpiComm_MPI<true>;
+    #endif
   #else
     using MpiComm = MpiComm_MPI<false>;
   #endif

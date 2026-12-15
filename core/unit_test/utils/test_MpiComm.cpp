@@ -40,6 +40,9 @@ using Implementations = ::testing::Types<
   ,MpiComm_MPI<false>
   #ifdef MPI_IS_CUDA_AWARE
     ,MpiComm_MPI<true>
+    #ifdef DYABLO_USE_NCCL
+      ,MpiComm_NCCL
+    #endif //DYABLO_USE_KOKKOS_COMM
   #endif //MPI_IS_CUDA_AWARE
 #endif //DYABLO_USE_MPI
 >;
