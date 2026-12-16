@@ -113,6 +113,8 @@ public:
     }
   }
 
+  /// @copydoc MpiComm_MPI::MPI_Recv_init
+  /// @note does not use nccl
   template<typename Kokkos_View_t>
   MPI_Request_t MPI_Recv_init(const Kokkos_View_t& view, int src, int tag) const
   {
@@ -123,6 +125,8 @@ public:
     };
   }
 
+  /// @copydoc MpiComm_MPI::MPI_Send_init
+  /// @note does not use nccl
   template<typename Kokkos_View_t>
   MPI_Request_t MPI_Send_init(const Kokkos_View_t& view, int dest, int tag) const
   {
@@ -133,17 +137,14 @@ public:
     };
   }
 
+  /// @copydoc MpiComm_MPI::MPI_Startall
   void MPI_Startall(int count, MPI_Request_t* requests) const
   {
-    std::vector<MpiComm_base::MPI_Request_t> mpi_requests; 
     for( int i=0; i<count; i++ )
     {
       if( requests[i].mpi_request )
-        mpi_requests.emplace_back( std::move(*requests[i].mpi_request) );
+        MpiComm_base::MPI_Startall( 1, requests[i].mpi_request.get() );
     }
-
-    if( mpi_requests.size() > 0 )
-      MpiComm_base::MPI_Startall(mpi_requests.size(), mpi_requests.data());
   }
 
   /// @copydoc MpiComm_MPI::MPI_Waitall
@@ -158,6 +159,14 @@ public:
 
     if( mpi_requests.size() > 0 )
       MpiComm_base::MPI_Waitall(mpi_requests.size(), mpi_requests.data());
+
+    // Put the requests back : persistent requests can be started again
+    size_t i_mpi = 0;
+    for( int i=0; i<count; i++ )
+    {
+      if( requests[i].mpi_request )
+        *requests[i].mpi_request = std::move( mpi_requests[i_mpi++] );
+    }
   }
 
 private:

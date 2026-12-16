@@ -23,12 +23,12 @@ class MpiComm_MPI
 public:
   using MPI_Comm_t = MPI_Comm;
 
-  /// Request returned by MPI_Isend()/MPI_Irecv(), to complete with MPI_Waitall()
+  /// Request returned by MPI_Isend()/MPI_Irecv() or MPI_Send_init()/MPI_Recv_init(), to complete with MPI_Waitall()
   struct MPI_Request_t
   {
     ::MPI_Request req = MPI_REQUEST_NULL;
     std::function<void()> on_complete; // Called by MPI_Waitall() when communication is finished
-    std::function<MPI_Request_t()> on_startall; // Called by MPI_Startall()    
+    std::function<MPI_Request_t()> on_startall; // Persistent requests only : called by each MPI_Startall()
   };
 
   enum MPI_Op_t
@@ -305,6 +305,12 @@ public:
     return r;   
   }
 
+  /**
+   * @brief Create a persistent request to send a contiguous view to rank `dest`
+   *  - Nothing is sent until MPI_Startall(), then same rules as MPI_Isend() until MPI_Waitall()
+   *  - The request can be started again after MPI_Waitall()
+   *  - `view` is kept allocated as long as the request exists
+   **/
   template<typename Kokkos_View_t>
   MPI_Request_t MPI_Send_init(const Kokkos_View_t& view, int dest, int tag) const
   {
@@ -318,6 +324,8 @@ public:
       .on_startall=on_startall
     };
   }
+
+  /// Same as MPI_Send_init() to receive from rank `src` : see MPI_Irecv()
   template<typename Kokkos_View_t>
   MPI_Request_t MPI_Recv_init(const Kokkos_View_t& view, int src, int tag) const
   {
@@ -332,12 +340,18 @@ public:
     };
   }
   
-  inline void MPI_Startall( int count, MPI_Request_t* requests ) const
+  /// Start persistent requests created by MPI_Send_init() and MPI_Recv_init(), to complete with MPI_Waitall()
+  void MPI_Startall( int count, MPI_Request_t* requests ) const
   {
     for( int i=0; i<count; i++ )
     {
       if( requests[i].on_startall )
-        requests[i] = requests[i].on_startall();
+      {
+        MPI_Request_t started = requests[i].on_startall();
+        // Keep on_startall to be able to start the request again
+        requests[i].req = started.req;
+        requests[i].on_complete = std::move(started.on_complete);
+      }
     }
   }
 
@@ -346,6 +360,7 @@ public:
    * When it returns, received data is available in the executionspace given for receive
    * and the buffers can be reused in that executionspace
    * This may not fence the executionspace
+   * Persistent requests can be started again with MPI_Startall(), they are ignored if they were not started
    **/
   void MPI_Waitall(int count, MPI_Request_t *requests) const
   {
@@ -359,7 +374,9 @@ public:
     {
       if( requests[i].on_complete )
         requests[i].on_complete();
-      requests[i] = MPI_Request_t{};
+      // Keep on_startall : persistent requests can be started again
+      requests[i].req = MPI_REQUEST_NULL;
+      requests[i].on_complete = nullptr;
     }
   }
   

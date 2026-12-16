@@ -488,3 +488,64 @@ TYPED_TEST(Test_MpiComm, Isend_deleted_view_device)
     GTEST_SKIP() << "No device";
   test_isend_deleted_view<Kokkos::DefaultExecutionSpace>( *this->comm );
 }
+
+// The same persistent requests are started multiple times, with different data each time
+template <typename ExecutionSpace, typename Comm>
+void test_persistent_requests(const Comm &comm)
+{
+  const int n = 1000;
+  const int rank = comm.MPI_Comm_rank();
+  const int nproc = comm.MPI_Comm_size();
+  const int next = (rank + 1) % nproc;
+  const int prev = (rank + nproc - 1) % nproc;
+
+  Kokkos::View<double *, ExecutionSpace> send("send", n), recv("recv", n);
+  std::vector<typename Comm::MPI_Request_t> requests;
+  requests.push_back(comm.MPI_Recv_init(recv, prev, 0));
+  requests.push_back(comm.MPI_Send_init(send, next, 0));
+
+  // Requests that are not started are ignored
+  comm.MPI_Waitall(requests.size(), requests.data());
+
+  for( int r=0; r<4; r++ )
+  {
+    Kokkos::parallel_for( "fill",
+      Kokkos::RangePolicy<ExecutionSpace>(0, n),
+      KOKKOS_LAMBDA( int i )
+    {
+      send(i) = 1e6 * r + 1e4 * rank + i;
+      recv(i) = -1;
+    });
+
+    comm.MPI_Startall(requests.size(), requests.data());
+    comm.MPI_Waitall(requests.size(), requests.data());
+
+    int err_count = 0;
+    Kokkos::parallel_reduce( "check",
+      Kokkos::RangePolicy<ExecutionSpace>(0, n),
+      KOKKOS_LAMBDA( int i, int& err_count )
+    {
+      if( recv(i) != 1e6 * r + 1e4 * prev + i )
+        err_count++;
+    }, err_count);
+    EXPECT_EQ(0, err_count) << "Wrong data received after start number " << r;
+  }
+}
+
+TYPED_TEST(Test_MpiComm, Persistent_host)
+{
+  if constexpr( std::is_same_v<TypeParam, MpiComm_single> )
+    GTEST_SKIP() << "No persistent requests in MpiComm_single";
+  else
+    test_persistent_requests<Kokkos::DefaultHostExecutionSpace>( *this->comm );
+}
+
+TYPED_TEST(Test_MpiComm, Persistent_device)
+{
+  if( std::is_same_v<Kokkos::HostSpace, Kokkos::DefaultMemorySpace> )
+    GTEST_SKIP() << "No device";
+  if constexpr( std::is_same_v<TypeParam, MpiComm_single> )
+    GTEST_SKIP() << "No persistent requests in MpiComm_single";
+  else
+    test_persistent_requests<Kokkos::DefaultExecutionSpace>( *this->comm );
+}
