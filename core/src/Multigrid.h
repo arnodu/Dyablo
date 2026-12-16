@@ -1,8 +1,10 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 #include <Kokkos_Core.hpp>
+#include <Kokkos_Profiling_ScopedRegion.hpp>
 #include "amr/LightOctree.h"
 #include "mpi/GhostCommunicator.h"
 #include "gravity/GravitySolver_base.h"
@@ -189,6 +191,17 @@ using UniformIndices_t = Kokkos::Array<int32_t, 3>;
 using real_u_t = real_t; // Floating point type for the uniform grid.
 using UniformView_t = Kokkos::View<real_u_t****, Kokkos::LayoutLeft>;
 using MPI_Request_t = MpiComm::MPI_Request_t;
+
+/// Name of a profiling region or fence, `level` is the updated octree level
+inline std::string amr_label(const int level, const std::string& name)
+{
+  return "AMR lvl " + std::to_string(level) + ": " + name;
+}
+/// Name of a profiling region or fence, `level` is the updated UniformGrid level (2^level cells per dimension)
+inline std::string uniform_label(const int level, const std::string& name)
+{
+  return "UniformGrid lvl " + std::to_string(level) + ": " + name;
+}
 
 template<typename T>
 class MPI_exchange
@@ -394,6 +407,18 @@ private:
 
 
 enum VarIndex_uniform{Sol,Res,Rhs,Mask,Mask_coarse,COUNT_uniform};
+inline std::string uniform_field_name(const int index)
+{
+  switch (index)
+  {
+    case Sol: return "Sol";
+    case Res: return "Res";
+    case Rhs: return "Rhs";
+    case Mask: return "Mask";
+    case Mask_coarse: return "Mask_coarse";
+    default: return "unknown field";
+  }
+}
 enum class CoarseGridMPI {Replicated, NodeAgglomerated, SpatiallyAgglomerated };
 
 template<bool mask_filter, typename T>
@@ -443,6 +468,7 @@ public:
    :  periodic(periodic), xmin(xmin), xmax(xmax), ymin(ymin), ymax(ymax), zmin(zmin), zmax(zmax), level_nompi(level_nompi), 
       verbose(verbose), mpi_comm(mpi_comm), comm_coarse_to_unigrid(mpi_comm), comm_unigrid_to_coarse(mpi_comm)
   {
+    Kokkos::Profiling::ScopedRegion region("UniformGrid: construct");
     const uint32_t bx = iter_space.bx;
     DYABLO_ASSERT_HOST_DEBUG( bx % 2 == 0, "bx should be even" );
     DYABLO_ASSERT_HOST_DEBUG( bx == iter_space.by, "bx should be equal to by" );
@@ -570,6 +596,7 @@ public:
 
   void reset_mask()
   {
+    Kokkos::Profiling::ScopedRegion region("UniformGrid: reset mask");
     constexpr real_u_t minus_one = -1.;
     for (int level = level_max; level >= level_min; level--)
     {
@@ -680,21 +707,25 @@ public:
   template<bool is_coloured = false>
   void exchange_faces(const int level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "MPI exchange faces"));
     start_exchange_faces<is_coloured>(level);
     finalise_exchange_faces<is_coloured>(level);
   }
   void exchange_all(const int level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "MPI exchange faces, edges and corners"));
     start_exchange_all(level);
     finalise_exchange_all(level);
   }
   void exchange_gather(const int level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "MPI exchange gather"));
     start_exchange_gather(level);
     finalise_exchange_gather(level);
   }
   void exchange_scatter(const int level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "MPI exchange scatter"));
     start_exchange_scatter(level);
     finalise_exchange_scatter(level);
   }
@@ -703,8 +734,9 @@ public:
   template<int Index_src, int Index_dst>
   void gather(const int level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "gather " + uniform_field_name(Index_dst)));
     pack_gather<Index_src, Index_dst>(level);
-    Kokkos::fence();
+    Kokkos::fence(uniform_label(level, "fence: gather send buffer (" + uniform_field_name(Index_src) + ") before MPI"));
     exchange_gather(level);
     unpack_gather<Index_src, Index_dst>(level);
   }
@@ -713,8 +745,9 @@ public:
   template<int Index>
   void scatter(const int level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "scatter " + uniform_field_name(Index)));
     pack_scatter<Index>(level);
-    Kokkos::fence();
+    Kokkos::fence(uniform_label(level, "fence: scatter send buffer (" + uniform_field_name(Index) + ") before MPI"));
     exchange_scatter(level);
     unpack_scatter<Index>(level);
   }
@@ -786,11 +819,13 @@ public:
 
   void exchange_coarse_to_unigrid()
   {
+    Kokkos::Profiling::ScopedRegion region("UniformGrid: MPI exchange AMR -> UniformGrid");
     this->comm_coarse_to_unigrid.startall();
     this->comm_coarse_to_unigrid.waitall_persist();
   }
   void exchange_unigrid_to_coarse()
   {
+    Kokkos::Profiling::ScopedRegion region("UniformGrid: MPI exchange UniformGrid -> AMR");
     this->comm_unigrid_to_coarse.startall();
     this->comm_unigrid_to_coarse.waitall_persist();
   }
@@ -1495,6 +1530,7 @@ public:
   void V_cycle_flat(const uint32_t Npre, const uint32_t Npost, const level_t level_max, const level_t level_min)
   {
     DYABLO_ASSERT_HOST_RELEASE( level_max >= this->level_min, "Cell level must be at least level_min to enter a V cycle" );
+    Kokkos::Profiling::ScopedRegion region("UniformGrid V-cycle lvl " + std::to_string(level_max) + " -> " + std::to_string(level_min));
     constexpr bool mask_filter = (kernel_mode == KernelMode::MASKED_UNIFORM);
     const auto ntasks = this->ntasks_per_level;
     constexpr bool zero_initialise = true;
@@ -1634,7 +1670,8 @@ public:
       foreach_cell(kernel_name, level, f);
     else
     {
-      Kokkos::fence();
+      const std::string cells = faces_only ? "faces" : "faces, edges and corners";
+      Kokkos::fence(uniform_label(level, "fence: send buffer (" + uniform_field_name(Index) + " " + cells + ") before MPI"));
       foreach_cell_interior(kernel_name, level, f);  
       if constexpr (faces_only)
       {
@@ -1658,7 +1695,8 @@ public:
     else
     {
       real_u_t result_interior(0), result_exterior(0);
-      Kokkos::fence();
+      const std::string cells = faces_only ? "faces" : "faces, edges and corners";
+      Kokkos::fence(uniform_label(level, "fence: send buffer (" + uniform_field_name(Index) + " " + cells + ") before MPI"));
       reduce_cell_interior(kernel_name, level, f, result_interior);  
       if constexpr (faces_only)
       {
@@ -1685,7 +1723,8 @@ public:
       foreach_gauss_seidel<is_red>(kernel_name, level, f);
     else
     {
-      Kokkos::fence();
+      const std::string color = is_red ? "black" : "red"; // Color of the exchanged cells
+      Kokkos::fence(uniform_label(level, "fence: send buffer (" + uniform_field_name(Index) + " " + color + " faces) before MPI"));
       foreach_gauss_seidel_interior<is_red>(kernel_name, level, f);
       exchange_faces<coloured_face>(level);
       unpack_faces<Index, is_black>(level);
@@ -1968,6 +2007,7 @@ public:
     const int mpi_rank = this->mpi_comm.MPI_Comm_rank();
     if (ntasks_finest > 1 && mpi_rank >= ntasks) return;
     DYABLO_ASSERT_HOST_DEBUG( Niter != 0, "Niter should not be equal to zero" );  
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "smoothing"));
     constexpr bool is_black = false;
     for (uint32_t iter = 0; iter < Niter; iter++)
     {
@@ -1981,6 +2021,7 @@ public:
 
   real_u_t truncation_and_norm(const level_t level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "truncation and norm"));
     DYABLO_ASSERT_HOST_DEBUG( level >= level_min, "Requesting uniform grid fields at level lower than level_min");
     DYABLO_ASSERT_HOST_DEBUG( level <= level_max, "Requesting uniform grid fields at level higher than level_max");
     const auto grid = this->uniform_grids[level];
@@ -2015,6 +2056,7 @@ public:
   template <KernelMode kernel_mode>
   void operator_stencil(const level_t level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "operator"));
     DYABLO_ASSERT_HOST_DEBUG( level >= level_min, "Requesting uniform grid fields at level lower than level_min");
     DYABLO_ASSERT_HOST_DEBUG( level <= level_max, "Requesting uniform grid fields at level higher than level_max");
     auto grid = this->uniform_grids[level];
@@ -2047,6 +2089,7 @@ public:
     const int mpi_rank = this->mpi_comm.MPI_Comm_rank();
     if (ntasks_finest > 1 && mpi_rank >= ntasks) return;
 
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "residual"));
     auto grid = this->uniform_grids[level];
     const size_t N = 1 << level;
     const real_u_t size_x = (this->xmax-this->xmin)/N; 
@@ -2084,6 +2127,7 @@ public:
 
   real_u_t truncation_norm(const level_t level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "truncation norm"));
     real_u_t truncation_sqr(0);
     DYABLO_ASSERT_HOST_DEBUG( level >= level_min, "Requesting uniform grid fields at level lower than level_min");
     DYABLO_ASSERT_HOST_DEBUG( level <= level_max, "Requesting uniform grid fields at level higher than level_max");
@@ -2105,6 +2149,7 @@ public:
   template<VarIndex_uniform var_index>
   real_u_t L2_norm(const level_t level)
   {
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "L2 norm of " + uniform_field_name(var_index)));
     DYABLO_ASSERT_HOST_DEBUG( level >= level_min, "Requesting uniform grid fields at level lower than level_min");
     DYABLO_ASSERT_HOST_DEBUG( level <= level_max, "Requesting uniform grid fields at level higher than level_max");
     real_u_t tmp_sqr(0);
@@ -2159,6 +2204,7 @@ public:
     const int32_t mpi_rank = this->mpi_comm.MPI_Comm_rank();
     if (ntasks_finest > 1 && mpi_rank >= ntasks) return;
 
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "restriction of " + uniform_field_name(Ichildren) + " from lvl " + std::to_string(level+1)));
     DYABLO_ASSERT_HOST_DEBUG( level >= level_min, "Requesting uniform grid fields at level lower than level_min");
     DYABLO_ASSERT_HOST_DEBUG( (level+1) <= level_max, "Requesting uniform grid fields at level higher than level_max");
     const int32_t ntasks_fine = this->ntasks_at_level(level+1);
@@ -2251,6 +2297,7 @@ public:
     const int32_t mpi_rank = this->mpi_comm.MPI_Comm_rank();
     if (ntasks_finest > 1 && mpi_rank >= ntasks_fine) return;
 
+    Kokkos::Profiling::ScopedRegion region(uniform_label(level, "prolongation from lvl " + std::to_string(level-1)));
     DYABLO_ASSERT_HOST_DEBUG( level >= level_min, "Requesting uniform grid fields at level lower than level_min");
     DYABLO_ASSERT_HOST_DEBUG( level <= level_max, "Requesting uniform grid fields at level higher than level_max");    
     auto grid_fine = this->uniform_grids[level];
@@ -2333,6 +2380,7 @@ public:
   template<Target target, typename Shape_t>
   void update_amr_to_unigrid_indices(ForeachCell& foreach_cell, IterationSpace_levels& iterationspace_levels, const Shape_t& shape)
   {
+    Kokkos::Profiling::ScopedRegion region("UniformGrid: update AMR <-> UniformGrid indices");
     const int mpi_size = this->mpi_comm.MPI_Comm_size();
     DYABLO_ASSERT_HOST_RELEASE(mpi_size > 1, "get_offset_exchange should not be called for single rank");
     const LightOctree& lmesh = foreach_cell.get_amr_mesh().getLightOctree();
@@ -2425,7 +2473,7 @@ public:
       send_indices(index) = ix + ncells_1d*(iy + ncells_1d*iz);
     });
     MPI_exchange<uint32_t> exchange_int(mpi_comm);
-    Kokkos::fence();
+    Kokkos::fence("UniformGrid: fence: send_indices before MPI");
     exchange_int.begin_exchange(send_indices, send_sizes, recv_indices, recv_sizes);
     exchange_int.waitall();
     
@@ -2955,6 +3003,7 @@ void restriction_from_parents(ForeachCell& foreach_cell, Array& U,
   IterationSpace_levels& iterationspace_levels, 
   const Kokkos::Array<int, N>& iFields_parents, const Kokkos::Array<int, N>& iFields_children) 
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "restriction from lvl " + std::to_string(level+1)));
   static_assert(N > 0, "At least one field is required");
   static_assert( (Target::INTERMEDIATES_LOCAL == target) | (Target::INTERMEDIATES_GHOST == target) | (Target::INTERMEDIATES == target) , "Restriction target should be an intermediate" );
   const LightOctree& lmesh = foreach_cell.get_amr_mesh().getLightOctree();
@@ -2998,6 +3047,7 @@ void restriction_from_parents(ForeachCell& foreach_cell, Array& U,
 template <Target target, typename Array_t, size_t N>
 void copy_fields(const ForeachCell& foreach_cell, Array_t& U, const level_t level, IterationSpace_levels& iterationspace_levels, const Kokkos::Array<int,N>& iFields_src, const Kokkos::Array<int,N>& iFields_dst)
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "copy fields"));
   static_assert(N > 0, "At least one field is required");
   constexpr bool leaves_local = has_leaves_local<target>();
   constexpr bool leaves_ghost = has_leaves_ghost<target>();
@@ -3034,6 +3084,7 @@ void copy_fields(const ForeachCell& foreach_cell, Array_t& U, const level_t leve
 template <Target target, typename Array, typename T, size_t N>
 void fill_fields(const ForeachCell& foreach_cell, Array& U, const level_t level, IterationSpace_levels& iterationspace_levels, Kokkos::Array<int, N> vars, const Kokkos::Array<T, N>& values)
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "fill fields"));
   static_assert(N > 0, "At least one field is required");
   constexpr bool leaves_local = has_leaves_local<target>();
   constexpr bool leaves_ghost = has_leaves_ghost<target>();
@@ -3241,6 +3292,7 @@ void cic_interpolation_correction_kernel(const Array_t& U, const LightOctree& lm
 template <Target target, int Ifield_parent, int Ifield_child, typename Array>
 void injection_from_children(const ForeachCell& foreach_cell, Array& U, const LightOctree& lmesh, const level_t level, IterationSpace_levels& iterationspace_levels) 
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "injection from lvl " + std::to_string(level-1)));
   constexpr bool leaves_local = has_leaves_local<target>();
   constexpr bool leaves_ghost = has_leaves_ghost<target>();
   constexpr bool intermediates_local = has_intermediates_local<target>();
@@ -3422,6 +3474,11 @@ void exchange_ghosts_at_level(UserData& U_, const level_t level, const std::vect
   const bool is_single_MPI_process = (mpi_comm.MPI_Comm_size() == 1);
   if (is_single_MPI_process) return;
   
+  std::string field_names;
+  for (const std::string& var : exchange_vars)
+    field_names += " " + var;
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "exchange ghosts of" + field_names));
+
   std::vector<UserData::FieldAccessor::FieldInfo> field_info;
   for(uint8_t i(0); i < exchange_vars.size(); i++)
     field_info.push_back( {exchange_vars[i],i} );
@@ -3442,11 +3499,12 @@ void exchange_ghosts_at_level(UserData& U_, const level_t level, const std::vect
 };
 
 template <Target target, typename FieldAccessor >
-void exchange_ghosts_at_level(FieldAccessor& Uexchange, const level_t level, const GhostCommPair& ghost_comm, Subset_levels& subset_levels, const MpiComm& mpi_comm)
+void exchange_ghosts_at_level(FieldAccessor& Uexchange, const level_t level, const GhostCommPair& ghost_comm, Subset_levels& subset_levels, const MpiComm& mpi_comm, const std::string& field_name)
 {
   const bool is_single_MPI_process = (mpi_comm.MPI_Comm_size() == 1);
   if (is_single_MPI_process) return;
 
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "exchange ghosts of " + field_name));
   if constexpr (target == Target::LEAVES_LOCAL || target == Target::LOCALS) 
   {
     const auto ghostcomm = ghost_comm.leaves;
@@ -3469,6 +3527,7 @@ void exchange_ghosts_at_level(FieldAccessor& Uexchange, const level_t level, con
 */
 inline GhostCommPair make_ghost_comms(AMRmesh& amr_mesh, const Shape_t& iter_space, const int ghost_count)
 {
+  Kokkos::Profiling::ScopedRegion region("Create ghost communicators");
   GhostCommunicator ghost_comm_leaves(amr_mesh, iter_space, ghost_count, false);
   GhostCommunicator ghost_comm_intermediates(amr_mesh, iter_space, ghost_count, true);
   return {ghost_comm_leaves, ghost_comm_intermediates};
@@ -3504,6 +3563,7 @@ void Multigrid<Theory_impl>::solve(UserData& U_, IterationSpace_levels& iteratio
   this->Uresidual = U_.getAccessor_fulltree({{"res",0}});
   this->Umask = U_.getAccessor_fulltree({{"mask",0}});
   // Create uniform grid
+  pdata->timers.get("Setup UniformGrid").start();
   if (!pdata->uniform_grid)
   {
     const bool periodic_x = amr_mesh.getPeriodic(IX);
@@ -3517,7 +3577,9 @@ void Multigrid<Theory_impl>::solve(UserData& U_, IterationSpace_levels& iteratio
   uniform_grid.reset_mask();
   if (has_MPI)
     uniform_grid.update_amr_to_unigrid_indices<Target::LOCALS>(foreach_cell, iterationspace_levels, pdata->U.getShape());
+  pdata->timers.get("Setup UniformGrid").stop();
   
+  pdata->timers.get(amr_label(level_coarse, "solve")).start();
   if (mpi_rank == 0 && verbose) printf("Coarse Multigrid\n");
   real_t residual_value = residual_and_norm<KernelMode::UNIFORM>(level_coarse, iterationspace_levels);
   if (mpi_rank == 0 && verbose) printf("Level %d Initial residual %.8e\n", level_coarse, residual_value);
@@ -3541,24 +3603,29 @@ void Multigrid<Theory_impl>::solve(UserData& U_, IterationSpace_levels& iteratio
     if (mpi_rank == 0 && verbose) printf("Level %d, | Residual = %.8e | Threshold = %.8e |\n", level_coarse, residual_value, threshold);
   } while (residual_value > threshold);
   multigrid_utils::copy_fields<Target::ALL>(foreach_cell, pdata->Ufulltree, level_coarse, iterationspace_levels, kokkos_array<int>(Isolution), kokkos_array<int>(Ifield));
+  pdata->timers.get(amr_label(level_coarse, "solve")).stop();
+
+  pdata->timers.get("Setup UniformGrid").start();
   if (has_MPI)
     uniform_grid.update_amr_to_unigrid_indices<Target::INTERMEDIATES_LOCAL>(foreach_cell, iterationspace_levels, pdata->U.getShape()); // TODO: Adapt to mask filtering
+  pdata->timers.get("Setup UniformGrid").stop();
 
   if (mpi_rank == 0 && verbose) printf("AMR Multigrid\n");
   for (level_t ilevel = level_coarse+1; ilevel <= level_max; ilevel++) 
   {
+    pdata->timers.get(amr_label(ilevel, "solve")).start();
     const int coarsest_amr_level = - 1 + ilevel - pdata->mg_amr_level_range;
     compute_mask(uniform_grid, coarsest_amr_level, ilevel, iterationspace_levels, ghost_comms, subset_levels); // TODO: compute_mask should also filter the iOcts?
 
     multigrid_utils::injection_from_children<Target::LOCALS, Isolution, Iresidual>(foreach_cell, pdata->Ufulltree, lmesh, ilevel, iterationspace_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Uresidual, ilevel, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Uresidual, ilevel, ghost_comms, subset_levels, mpi_comm, "res");
     prolongation_and_coarse_fine_transition<Iresidual, Isolution>(ilevel, iterationspace_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, ilevel, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, ilevel, ghost_comms, subset_levels, mpi_comm, "solution");
     // Truncation
     operator_stencil<KernelMode::AMR>(ilevel, iterationspace_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Uresidual, ilevel, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Uresidual, ilevel, ghost_comms, subset_levels, mpi_comm, "res");
     multigrid_utils::restriction_from_parents<Target::INTERMEDIATES_LOCAL, without_mask_filter>(foreach_cell, pdata->Ufulltree, ilevel - 1, iterationspace_levels, kokkos_array<int>(Isolution, Irhs), kokkos_array<int>(Isolution, Iresidual));
-    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, ilevel - 1, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, ilevel - 1, ghost_comms, subset_levels, mpi_comm, "solution");
     const real_t truncation = truncation_and_norm(ilevel - 1, iterationspace_levels);
     const real_t threshold = epsilon * truncation;
     
@@ -3572,6 +3639,7 @@ void Multigrid<Theory_impl>::solve(UserData& U_, IterationSpace_levels& iteratio
     } while (residual_value > threshold);
 
     multigrid_utils::copy_fields<Target::ALL>(foreach_cell, pdata->Ufulltree, ilevel, iterationspace_levels, kokkos_array<int>(Isolution), kokkos_array<int>(Ifield));
+    pdata->timers.get(amr_label(ilevel, "solve")).stop();
   }
 }
 
@@ -3589,18 +3657,21 @@ real_t Multigrid<Theory_impl>::V_cycle_uniform(UniformGrid& uniform_grid, Iterat
   constexpr bool zero_initialise = mask_filter;
   constexpr bool is_red = true;
   constexpr Target target = (KernelMode::UNIFORM == kernel_mode) ? Target::LOCALS : Target::INTERMEDIATES_LOCAL;
+  Kokkos::Profiling::ScopedRegion region("V-cycle AMR lvl " + std::to_string(level_coarse) + " -> UniformGrid");
 
   smoothing<kernel_mode, ResidualMode::WRITE, zero_initialise>(pdata->Npre, level_coarse, iterationspace_levels, ghost_comms, subset_levels);
-  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level_coarse, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level_coarse, ghost_comms, subset_levels, mpi_comm, "solution");
   residual_color<kernel_mode, is_red>(level_coarse, iterationspace_levels);
   
+  pdata->timers.get("UniformGrid").start();
   restrict_to_uniform_grid<target, mask_filter>(uniform_grid, iterationspace_levels, kokkos_array<int>(Rhs), kokkos_array<int>(Iresidual));
   uniform_grid.V_cycle<kernel_mode>(pdata->Npre, pdata->Npost, level_diff);
   prolongation_from_uniform_grid<kernel_mode>(uniform_grid, iterationspace_levels, ghost_comms, subset_levels);
+  pdata->timers.get("UniformGrid").stop();
 
-  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level_coarse, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level_coarse, ghost_comms, subset_levels, mpi_comm, "solution");
   const real_t residual_sqr_black = smoothing<kernel_mode, residual_mode>(pdata->Npost, level_coarse, iterationspace_levels, ghost_comms, subset_levels);
-  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level_coarse, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level_coarse, ghost_comms, subset_levels, mpi_comm, "solution");
   return residual_sqr_black;
 }
 
@@ -3612,24 +3683,25 @@ real_t Multigrid<Theory_impl>::V_cycle_amr(UniformGrid& uniform_grid, const int 
   const level_t level_coarse = foreach_cell.get_amr_mesh().get_level_min();
   const MpiComm& mpi_comm = foreach_cell.get_amr_mesh().getMpiComm();
   const level_t level_min = (level_coarse > coarsest_level) ? level_coarse : coarsest_level;
+  Kokkos::Profiling::ScopedRegion region("V-cycle AMR lvl " + std::to_string(level_max) + " -> " + std::to_string(level_min));
   constexpr bool with_mask_filter = true;
   constexpr bool zero_initialise = true;
   constexpr bool is_red = true;
 
   // Fine Pre-smoothing + restriction of residual
   smoothing<KernelMode::AMR, ResidualMode::WRITE>(pdata->Npre, level_max, iterationspace_levels, ghost_comms, subset_levels);
-  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, level_max, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, level_max, ghost_comms, subset_levels, mpi_comm, "solution");
   residual_color<KernelMode::AMR, is_red>(level_max, iterationspace_levels);
-  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Uresidual, level_max, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Uresidual, level_max, ghost_comms, subset_levels, mpi_comm, "res");
   multigrid_utils::restriction_from_parents<Target::INTERMEDIATES_LOCAL, with_mask_filter>(foreach_cell, pdata->Ufulltree, level_max - 1, iterationspace_levels, kokkos_array<int>(Irhs), kokkos_array<int>(Iresidual));
 
   // Fine to coarse sweep
   for (level_t level = level_max - 1; level > level_min; level--)
   {
     smoothing<KernelMode::MASKED_UNIFORM, ResidualMode::WRITE, zero_initialise>(pdata->Npre, level, iterationspace_levels, ghost_comms, subset_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level, ghost_comms, subset_levels, mpi_comm, "solution");
     residual_color<KernelMode::MASKED_UNIFORM, is_red>(level, iterationspace_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Uresidual, level, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Uresidual, level, ghost_comms, subset_levels, mpi_comm, "res");
     multigrid_utils::restriction_from_parents<Target::INTERMEDIATES_LOCAL, with_mask_filter>(foreach_cell, pdata->Ufulltree, level - 1, iterationspace_levels, kokkos_array<int>(Irhs), kokkos_array<int>(Iresidual));
   }
 
@@ -3642,23 +3714,23 @@ real_t Multigrid<Theory_impl>::V_cycle_amr(UniformGrid& uniform_grid, const int 
   else
   {
     smoothing<KernelMode::MASKED_UNIFORM, ResidualMode::NONE, zero_initialise>(pdata->Npre, level_min, iterationspace_levels, ghost_comms, subset_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level_min, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level_min, ghost_comms, subset_levels, mpi_comm, "solution");
   }
 
   // Coarse to fine sweep
   for (level_t level = level_min + 1; level < level_max; level++)
   {
     Prolongation_correction<KernelMode::MASKED_UNIFORM>(level, iterationspace_levels, ghost_comms, subset_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level, ghost_comms, subset_levels, mpi_comm, "solution");
     smoothing<KernelMode::MASKED_UNIFORM>(pdata->Npost, level, iterationspace_levels, ghost_comms, subset_levels);
-    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Usolution, level, ghost_comms, subset_levels, mpi_comm, "solution");
   }
 
   // Fine correction + Post smoothing
   Prolongation_correction<KernelMode::AMR>(level_max, iterationspace_levels, ghost_comms, subset_levels);
-  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, level_max, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, level_max, ghost_comms, subset_levels, mpi_comm, "solution");
   const real_t residual_sqr_black = smoothing<KernelMode::AMR, residual_mode>(pdata->Npost, level_max, iterationspace_levels, ghost_comms, subset_levels);
-  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, level_max, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(this->Usolution, level_max, ghost_comms, subset_levels, mpi_comm, "solution");
   
   return residual_sqr_black;
 }
@@ -3668,6 +3740,7 @@ template<class Theory_impl>
 template<KernelMode kernel_mode> 
 void Multigrid<Theory_impl>::Prolongation_correction(const level_t level, IterationSpace_levels& iterationspace_levels, const GhostCommPair& ghost_comms, Subset_levels& subset_levels)
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "prolongation from lvl " + std::to_string(level-1)));
   constexpr Target target = (kernel_mode == KernelMode::MASKED_UNIFORM) ? 
                             Target::INTERMEDIATES_LOCAL : Target::LOCALS;
   ForeachCell& foreach_cell = pdata->foreach_cell;
@@ -3677,7 +3750,7 @@ void Multigrid<Theory_impl>::Prolongation_correction(const level_t level, Iterat
   const Kokkos::Array<bool, 3> periodic{amr_mesh.getPeriodic(IX), amr_mesh.getPeriodic(IY), amr_mesh.getPeriodic(IZ)};
   
   multigrid_utils::injection_correction_from_children<kernel_mode, Isolution, Iresidual>(foreach_cell, pdata->Ufulltree, lmesh, level, iterationspace_levels);
-  multigrid_utils::exchange_ghosts_at_level<target>(this->Uresidual, level, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<target>(this->Uresidual, level, ghost_comms, subset_levels, mpi_comm, "res");
   multigrid_utils::prolongation_correction<kernel_mode, Iresidual, Isolution>(foreach_cell, pdata->Ufulltree, lmesh, level, iterationspace_levels, periodic);
 }
 
@@ -3689,6 +3762,8 @@ void Multigrid<Theory_impl>::restrict_to_uniform_grid(
   const Kokkos::Array<int, N>& iFields_parents, const Kokkos::Array<int, N>& iFields_children) 
 {
   static_assert(N > 0, "At least one field is required");
+  const int level_coarse = pdata->foreach_cell.get_amr_mesh().get_level_min();
+  Kokkos::Profiling::ScopedRegion region(uniform_label(uniform_grids.get_level_max(), "restriction from AMR lvl " + std::to_string(level_coarse)));
   const int ntasks = uniform_grids.ntasks_at_level(uniform_grids.get_level_max());
   if (ntasks == 1)
     restrict_to_single_rank_uniform_grid<target, mask_filter>(uniform_grids, iterationspace_levels, iFields_parents, iFields_children);
@@ -3787,10 +3862,10 @@ void Multigrid<Theory_impl>::restrict_to_single_rank_uniform_grid(
   if (has_MPI)
   {
     #ifdef MPI_IS_CUDA_AWARE 
-      Kokkos::fence();
+      Kokkos::fence("UniformGrid: fence: buffer_indices and buffer_data (restricted from AMR) before MPI_Allgatherv");
       mpi_comm.MPI_Allgatherv_inplace(buffer_indices.data(), cells_sizes.data());
       mpi_comm.MPI_Allgatherv_inplace(buffer_data.data(), cells_data_sizes.data());
-      Kokkos::fence();
+      Kokkos::fence("UniformGrid: fence: buffer_indices and buffer_data after MPI_Allgatherv");
     #else
       auto tmp_indices_host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), buffer_indices);
       mpi_comm.MPI_Allgatherv_inplace(tmp_indices_host.data(), cells_sizes.data());
@@ -3873,7 +3948,7 @@ void Multigrid<Theory_impl>::restrict_to_distributed_uniform_grid(
   {
     auto target_send = Kokkos::subview(send_data, std::make_pair(n*total_send_count, (n+1)*total_send_count));
     if (n == 0)
-      Kokkos::fence();
+      Kokkos::fence("UniformGrid: fence: send_data (restricted from AMR) before MPI");
     else // Copy to the correct buffer location for MPI comm (first reordered field is already at the right place)
       Kokkos::deep_copy(Kokkos::DefaultExecutionSpace(), send_buffer, target_send);
 
@@ -3914,6 +3989,7 @@ void Multigrid<Theory_impl>::prolongation_from_uniform_grid(
                             Target::INTERMEDIATES_LOCAL : Target::LOCALS;
   ForeachCell& foreach_cell = pdata->foreach_cell;
   const int level_coarse = foreach_cell.get_amr_mesh().get_level_min();
+  Kokkos::Profiling::ScopedRegion region(amr_label(level_coarse, "prolongation from UniformGrid lvl " + std::to_string(uniform_grids.get_level_max())));
   MpiComm mpi_comm = foreach_cell.get_amr_mesh().getMpiComm();
   const LightOctree& lmesh = foreach_cell.get_amr_mesh().getLightOctree();
   auto Ufulltree = pdata->Ufulltree;
@@ -3925,7 +4001,7 @@ void Multigrid<Theory_impl>::prolongation_from_uniform_grid(
   else
     injection_from_distributed_uniform_grid<kernel_mode>(uniform_grids, iterationspace_levels, ghost_comm, subset_levels);
 
-  multigrid_utils::exchange_ghosts_at_level<target>(this->Uresidual, level_coarse, ghost_comm, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<target>(this->Uresidual, level_coarse, ghost_comm, subset_levels, mpi_comm, "res");
   multigrid_utils::prolongation_correction<kernel_mode, Iresidual, Isolution>(foreach_cell, Ufulltree, lmesh, level_coarse, iterationspace_levels, periodic);
 }
 
@@ -4005,7 +4081,7 @@ void Multigrid<Theory_impl>::injection_from_distributed_uniform_grid(
       else
         send_data(index) = grid_coarse(i+1, j+1, k+1, Sol);
     });
-    Kokkos::fence();
+    Kokkos::fence("UniformGrid: fence: send_data (Sol sent to AMR) before MPI");
   }
   uniform_grids.exchange_unigrid_to_coarse();
 
@@ -4065,6 +4141,7 @@ template<class Theory_impl>
 template<VarIndex var_index, bool mask_filter>
 real_t Multigrid<Theory_impl>::L2_norm(const level_t level, IterationSpace_levels& iterationspace_levels)
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "L2 norm"));
   const auto& U = pdata->Ufulltree;
   ForeachCell& foreach_cell = pdata->foreach_cell;
   const MpiComm& mpi_comm = foreach_cell.get_amr_mesh().getMpiComm();
@@ -4107,6 +4184,7 @@ real_t Multigrid<Theory_impl>::L2_norm(const level_t level, IterationSpace_level
 template<class Theory_impl>
 real_t Multigrid<Theory_impl>::truncation_norm(const level_t level, IterationSpace_levels& iterationspace_levels)
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "truncation norm"));
   const auto U = pdata->Ufulltree;
   const ForeachCell& foreach_cell = pdata->foreach_cell;
   const MpiComm& mpi_comm = foreach_cell.get_amr_mesh().getMpiComm();
@@ -4218,6 +4296,7 @@ bool Multigrid<Theory_impl>::check_neighbors()
 template<class Theory_impl>
 void Multigrid<Theory_impl>::compute_mask(UniformGrid& uniform_grids, const int level_min, const int level_max, IterationSpace_levels& iterationspace_levels, const GhostCommPair& ghost_comms, Subset_levels& subset_levels)
 {
+  Kokkos::Profiling::ScopedRegion region("Compute mask lvl " + std::to_string(level_max) + " -> " + std::to_string(level_min));
   auto U = pdata->Ufulltree;
   ForeachCell& foreach_cell = pdata->foreach_cell;
   auto& amr_mesh = foreach_cell.get_amr_mesh();
@@ -4248,18 +4327,19 @@ void Multigrid<Theory_impl>::compute_mask(UniformGrid& uniform_grids, const int 
   {
     // No need to communicate level_max-1 because we already filled the ghosts with 1 and -1 for intermediates and leaves
     multigrid_utils::restriction_from_parents<Target::INTERMEDIATES_LOCAL, without_mask_filter>(foreach_cell, U, level, iterationspace_levels, kokkos_array<int>(Imask), kokkos_array<int>(Imask));
-    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Umask, level, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::INTERMEDIATES_LOCAL>(this->Umask, level, ghost_comms, subset_levels, mpi_comm, "mask");
   }
 
   // Compute mask on uniform grids
   if (level_min < level_coarse)
   {
     const level_t level_grid_min = level_grid_max - (level_coarse - level_min) + 1;
+    Kokkos::Profiling::ScopedRegion region_uniform("UniformGrid: compute mask lvl " + std::to_string(level_grid_max) + " -> " + std::to_string(level_grid_min));
     restrict_to_uniform_grid<Target::INTERMEDIATES_LOCAL, without_mask_filter>(uniform_grids, iterationspace_levels, kokkos_array<int>(Mask), kokkos_array<int>(Imask));
     for (int level = level_grid_max - 1; level >= level_grid_min; level--)
     {
       uniform_grids.pack_all<Mask>(level + 1);
-      Kokkos::fence();
+      Kokkos::fence(uniform_label(level + 1, "fence: send buffer (Mask faces, edges and corners) before MPI"));
       const int ntasks_fine = uniform_grids.ntasks_at_level(level + 1);
       const int ntasks_coarse = uniform_grids.ntasks_at_level(level);
       if (ntasks_fine > ntasks_coarse)
@@ -4275,7 +4355,7 @@ void Multigrid<Theory_impl>::compute_mask(UniformGrid& uniform_grids, const int 
       }
     }
     uniform_grids.pack_all<Mask>(level_grid_min);
-    Kokkos::fence();
+    Kokkos::fence(uniform_label(level_grid_min, "fence: send buffer (Mask faces, edges and corners) before MPI"));
     uniform_grids.unpack_all<Mask>(level_grid_max);
     uniform_grids.start_exchange_all(level_grid_min);
     for (int level = level_grid_max - 1; level > level_grid_min; level--)
@@ -4310,6 +4390,7 @@ template<class Theory_impl>
 template<VarIndex_MG Ifield_parent, const VarIndex_MG Ifield_child>
 void Multigrid<Theory_impl>::prolongation_and_coarse_fine_transition(level_t level, IterationSpace_levels& iterationspace_levels)
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "prolongation and coarse-fine from lvl " + std::to_string(level-1)));
   auto& U = pdata->U;
   auto& Ufulltree = pdata->Ufulltree;
   ForeachCell& foreach_cell = pdata->foreach_cell;
@@ -4401,6 +4482,7 @@ template<class Theory_impl>
 template<KernelMode kernel_mode>
 real_t Multigrid<Theory_impl>::residual_and_norm(const level_t level, IterationSpace_levels& iterationspace_levels) 
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "residual and norm"));
   auto& amr_mesh = pdata->foreach_cell.get_amr_mesh();
   const Kokkos::Array<bool, 3> periodic{amr_mesh.getPeriodic(IX), amr_mesh.getPeriodic(IY), amr_mesh.getPeriodic(IZ)};
   if (periodic[IX] && periodic[IY] && periodic[IZ])
@@ -4487,6 +4569,7 @@ template<class Theory_impl>
 template<KernelMode kernel_mode, bool is_red>
 real_t Multigrid<Theory_impl>::residual_sqr_color(const level_t level, IterationSpace_levels& iterationspace_levels) 
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, is_red ? "residual norm red" : "residual norm black"));
   auto& amr_mesh = pdata->foreach_cell.get_amr_mesh();
   const Kokkos::Array<bool, 3> periodic{amr_mesh.getPeriodic(IX), amr_mesh.getPeriodic(IY), amr_mesh.getPeriodic(IZ)};
   if (periodic[IX] && periodic[IY] && periodic[IZ])
@@ -4567,6 +4650,7 @@ template<class Theory_impl>
 template<KernelMode kernel_mode>
 void Multigrid<Theory_impl>::residual(const level_t level, IterationSpace_levels& iterationspace_levels) 
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "residual"));
   auto& amr_mesh = pdata->foreach_cell.get_amr_mesh();
   const Kokkos::Array<bool, 3> periodic{amr_mesh.getPeriodic(IX), amr_mesh.getPeriodic(IY), amr_mesh.getPeriodic(IZ)}; 
   if (periodic[IX] && periodic[IY] && periodic[IZ])
@@ -4660,6 +4744,7 @@ template<class Theory_impl>
 template<KernelMode kernel_mode, bool is_red>
 void Multigrid<Theory_impl>::residual_color(const level_t level, IterationSpace_levels& iterationspace_levels) 
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, is_red ? "residual red" : "residual black"));
   auto& amr_mesh = pdata->foreach_cell.get_amr_mesh();
   const Kokkos::Array<bool, 3> periodic{amr_mesh.getPeriodic(IX), amr_mesh.getPeriodic(IY), amr_mesh.getPeriodic(IZ)}; 
   if (periodic[IX] && periodic[IY] && periodic[IZ])
@@ -4763,6 +4848,7 @@ template<class Theory_impl>
 template<KernelMode kernel_mode>
 void Multigrid<Theory_impl>::operator_stencil(const level_t level, IterationSpace_levels& iterationspace_levels) 
 {  
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "operator"));
   auto& amr_mesh = pdata->foreach_cell.get_amr_mesh();
   const Kokkos::Array<bool, 3> periodic{amr_mesh.getPeriodic(IX), amr_mesh.getPeriodic(IY), amr_mesh.getPeriodic(IZ)}; 
   if (periodic[IX] && periodic[IY] && periodic[IZ])
@@ -4851,6 +4937,7 @@ void Multigrid<Theory_impl>::operator_stencil(const level_t level, IterationSpac
 template<class Theory_impl>
 real_t Multigrid<Theory_impl>::truncation_and_norm(const level_t level, IterationSpace_levels& iterationspace_levels) 
 { 
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "truncation and norm"));
   auto& amr_mesh = pdata->foreach_cell.get_amr_mesh();
   const Kokkos::Array<bool, 3> periodic{amr_mesh.getPeriodic(IX), amr_mesh.getPeriodic(IY), amr_mesh.getPeriodic(IZ)}; 
   if (periodic[IX] && periodic[IY] && periodic[IZ])
@@ -4944,6 +5031,7 @@ template<class Theory_impl>
 template <KernelMode kernel_mode, ResidualMode residual_mode, bool zero_initialise>
 real_t Multigrid<Theory_impl>::smoothing(const uint32_t nIterations, const level_t level, IterationSpace_levels& iterationspace_levels, const GhostCommPair& ghost_comm, Subset_levels& subset_levels) 
 {
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "smoothing"));
   static_assert(!( (kernel_mode != KernelMode::MASKED_UNIFORM) && zero_initialise), "Cannot zero initialise non-masked level");
   static_assert(!( (residual_mode == ResidualMode::REDUCE) && zero_initialise), "Cannot reduce residual and zero initialised in same smoothing step");
   if constexpr (kernel_mode >= KernelMode::COUNT)
@@ -4964,7 +5052,7 @@ real_t Multigrid<Theory_impl>::smoothing(const uint32_t nIterations, const level
       residual_sqr_black = gauss_seidel<kernel_mode, residual_mode, compute_neighbors>(level, iterationspace_levels, ghost_comm, subset_levels);
     else // Regular GS with no residual computation
       gauss_seidel<kernel_mode, ResidualMode::NONE, compute_neighbors>(level, iterationspace_levels, ghost_comm, subset_levels);
-    if (i < (nIterations - 1)) multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level, ghost_comm, subset_levels, mpi_comm);
+    if (i < (nIterations - 1)) multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level, ghost_comm, subset_levels, mpi_comm, "solution");
   }
   return residual_sqr_black;
 }
@@ -4991,7 +5079,7 @@ real_t Multigrid<Theory_impl>::gauss_seidel(const level_t level, IterationSpace_
 
   // Red
   gauss_seidel_color<kernel_mode, zero_initialise, is_red>(level, iterationspace_levels);
-  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level, ghost_comm, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<target>(this->Usolution, level, ghost_comm, subset_levels, mpi_comm, "solution");
   // Black
   if constexpr (residual_mode == ResidualMode::WRITE)
     gauss_seidel_black_and_residual_write<kernel_mode, zero_initialise>(level, iterationspace_levels);

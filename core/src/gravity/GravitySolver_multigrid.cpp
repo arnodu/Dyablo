@@ -422,6 +422,7 @@ void GravitySolver_multigrid::gradient()
  */
 void GravitySolver_multigrid::initialise_rhs(UserData& U_, IterationSpace_levels& iterationspace_levels, const GhostCommPair& ghost_comms, Subset_levels& subset_levels, ScalarSimulationData& scalar_data) 
 {
+  Kokkos::Profiling::ScopedRegion region("Initialise RHS");
   ForeachCell& foreach_cell = pdata->foreach_cell;
   const auto& U = pdata->U;
   auto& Ufulltree = pdata->Ufulltree;
@@ -467,12 +468,12 @@ void GravitySolver_multigrid::initialise_rhs(UserData& U_, IterationSpace_levels
   // Compute rho on intermediate levels
   auto Urho = U_.getAccessor_fulltree({{"rho", 0}});
   // Apply restriction up to coarse level
-  multigrid_utils::exchange_ghosts_at_level<Target::LEAVES_LOCAL>(Urho, level_max, ghost_comms, subset_levels, mpi_comm);
+  multigrid_utils::exchange_ghosts_at_level<Target::LEAVES_LOCAL>(Urho, level_max, ghost_comms, subset_levels, mpi_comm, "rho");
   constexpr bool without_mask_filter = false;
   for (level_t level = level_max - 1; level >= level_coarse; level--)
   {
     multigrid_utils::restriction_from_parents<Target::INTERMEDIATES_LOCAL, without_mask_filter>(foreach_cell, Ufulltree, level, iterationspace_levels, kokkos_array<int>(Irho), kokkos_array<int>(Irho));
-    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(Urho, level, ghost_comms, subset_levels, mpi_comm);
+    multigrid_utils::exchange_ghosts_at_level<Target::LOCALS>(Urho, level, ghost_comms, subset_levels, mpi_comm, "rho");
   }
   // Compute RHS
   constexpr bool with_leaves_local = true;
@@ -506,6 +507,7 @@ void GravitySolver_multigrid::initialise_rhs(UserData& U_, IterationSpace_levels
 template <Target target>
 void GravitySolver_multigrid::initialise_lhs_from_rhs(const level_t level, IterationSpace_levels& iterationspace_levels)
 { //TODO: Write in another Theory.h file
+  Kokkos::Profiling::ScopedRegion region(amr_label(level, "initialise solution from RHS"));
   auto& U = pdata->Ufulltree;
   const ForeachCell& foreach_cell = pdata->foreach_cell;
   const auto iter_space = U.getShape();
@@ -608,6 +610,7 @@ uint32_t nbOcts_before_level(const uint32_t level)
 */
 void GravitySolver_multigrid::initialise_solution( UserData& U_, IterationSpace_levels& iterationspace_levels, const GhostCommPair& ghost_comms, Subset_levels& subset_levels, ScalarSimulationData& scalar_data )
 {
+  Kokkos::Profiling::ScopedRegion region("Initialise solution");
   ForeachCell& foreach_cell = pdata->foreach_cell;
   const auto& amr_mesh = foreach_cell.get_amr_mesh();
   const MpiComm& mpi_comm = amr_mesh.getMpiComm();
@@ -730,11 +733,13 @@ void GravitySolver_multigrid::update_gravity_field( UserData& U_, ScalarSimulati
   const bool has_mpi = amr_mesh.getMpiComm().MPI_Comm_size() > 1;
   if (has_mpi)
   {
+    pdata->timers.get("Exchange gphi ghosts").start();
     GhostCommunicator_full_blocks ghost_comm_leaves_full(amr_mesh, U.getShape(), -1, false);
     GhostCommunicator_full_blocks ghost_comm_inter_full(amr_mesh, Ufulltree.getShape(), -1, true);
     auto Uexchange = U_.getAccessor_fulltree({{"gphi", 0}});
     ghost_comm_leaves_full.exchange_ghosts(Uexchange);
     ghost_comm_inter_full.exchange_ghosts(Uexchange);
+    pdata->timers.get("Exchange gphi ghosts").stop();
   }
 
   pdata->timers.get("Force").start();
