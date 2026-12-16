@@ -196,6 +196,7 @@ class MPI_exchange
   using Buffer_t = Kokkos::View<T*>;
   using HostBuffer_t = Kokkos::View<T*, Kokkos::HostSpace>;
 public:
+  MPI_exchange() = default;
   MPI_exchange(const MPI_exchange&) = delete;
   MPI_exchange& operator=(const MPI_exchange&) = delete;
   MPI_exchange(MPI_exchange&& other) noexcept = default;
@@ -204,17 +205,7 @@ public:
   {}
   void clear()
   {
-    for (auto& req : mpi_requests)
-      if (req != MPI_REQUEST_NULL)
-        MPI_Request_free(&req);
-
     this->mpi_requests.clear();
-    #ifndef MPI_IS_CUDA_AWARE 
-      this->recv_device.clear();
-      this->recv_host.clear();
-      this->send_device.clear();
-      this->send_host.clear();
-    #endif
     this->local_send = Buffer_t();
     this->local_recv = Buffer_t();
   }
@@ -231,14 +222,7 @@ public:
     // Remote comm
     const int mpi_size = this->mpi_comm.MPI_Comm_size();
     DYABLO_ASSERT_HOST_RELEASE(mpi_size > 1, "irecv should not be called for single rank");
-    #ifdef MPI_IS_CUDA_AWARE 
-      this->mpi_requests.push_back(mpi_comm.MPI_Irecv( recv_data, rank, tag ));
-    #else
-      auto recv_data_host = Kokkos::create_mirror_view(recv_data);
-      this->mpi_requests.push_back(mpi_comm.MPI_Irecv( recv_data_host, rank, tag ));
-      this->recv_device.push_back(recv_data);
-      this->recv_host.push_back(recv_data_host);
-    #endif
+    this->mpi_requests.push_back(mpi_comm.MPI_Irecv( recv_data, rank, tag ));
   }
   void isend(const Buffer_t& send_data, int rank, int tag)
   {
@@ -252,13 +236,7 @@ public:
     // Remote comm
     const int mpi_size = this->mpi_comm.MPI_Comm_size();
     DYABLO_ASSERT_HOST_RELEASE(mpi_size > 1, "isend should not be called for single rank");
-    #ifdef MPI_IS_CUDA_AWARE 
-      this->mpi_requests.push_back(mpi_comm.MPI_Isend(send_data, rank, tag));
-    #else
-      auto send_data_host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), send_data);
-      this->mpi_requests.push_back(mpi_comm.MPI_Isend(send_data_host, rank, tag));
-      this->send_host.push_back(send_data_host);
-    #endif
+    this->mpi_requests.push_back(mpi_comm.MPI_Isend(send_data, rank, tag));
   }
 
   void irecv_persist(const Buffer_t& recv_data, int rank, int tag = 0)
@@ -273,14 +251,7 @@ public:
     // Remote comm
     const int mpi_size = this->mpi_comm.MPI_Comm_size();
     DYABLO_ASSERT_HOST_RELEASE(mpi_size > 1, "irecv should not be called for single rank");
-    #ifdef MPI_IS_CUDA_AWARE 
-      this->mpi_requests.push_back(mpi_comm.MPI_Recv_init( recv_data, rank, tag ));
-    #else
-      this->recv_device.push_back(recv_data);
-      auto recv_data_host = Kokkos::create_mirror_view(recv_data);
-      this->recv_host.push_back(recv_data_host);
-      this->mpi_requests.push_back(mpi_comm.MPI_Recv_init( recv_host.back(), rank, tag ));
-    #endif
+    this->mpi_requests.push_back(mpi_comm.MPI_Recv_init( recv_data, rank, tag ));
   }
   void isend_persist(const Buffer_t& send_data, int rank, int tag = 0)
   {
@@ -294,14 +265,7 @@ public:
     // Remote comm
     const int mpi_size = this->mpi_comm.MPI_Comm_size();
     DYABLO_ASSERT_HOST_RELEASE(mpi_size > 1, "isend should not be called for single rank");
-    #ifdef MPI_IS_CUDA_AWARE 
-      this->mpi_requests.push_back(mpi_comm.MPI_Send_init( send_data, rank, tag ));
-    #else
-      this->send_device.push_back(send_data);
-      auto send_data_host = Kokkos::create_mirror_view(send_data);
-      this->send_host.push_back(send_data_host);
-      this->mpi_requests.push_back(mpi_comm.MPI_Send_init( send_host.back(), rank, tag ));
-    #endif
+    this->mpi_requests.push_back(mpi_comm.MPI_Send_init( send_data, rank, tag ));
   }
   //
   void begin_exchange(
@@ -398,12 +362,6 @@ public:
     // Remote comm
     if(this->mpi_requests.size() == 0) return;
 
-    #ifndef MPI_IS_CUDA_AWARE 
-    for (size_t i = 0; i < this->send_host.size(); i++)
-    {
-      Kokkos::deep_copy(Kokkos::DefaultExecutionSpace(), this->send_host[i], this->send_device[i]);
-    }
-    #endif
     this->mpi_comm.MPI_Startall(this->mpi_requests.size(), this->mpi_requests.data());
   }
 
@@ -416,36 +374,20 @@ public:
 
     // Remote comm
     this->mpi_comm.MPI_Waitall(this->mpi_requests.size(), this->mpi_requests.data());
-    #ifndef MPI_IS_CUDA_AWARE 
-      for (size_t i = 0; i < this->recv_device.size(); i++)
-      {
-        Kokkos::deep_copy(Kokkos::DefaultExecutionSpace(), this->recv_device[i], this->recv_host[i]);
-      }
-    #endif
     this->local_send = Buffer_t();
     this->local_recv = Buffer_t();
-    this->mpi_requests.clear();
-    this->send_host.clear();
-    this->recv_host.clear();
-    this->recv_device.clear();  
+    mpi_requests.clear();  
   }
 
   void waitall_persist()
   {
     // Remote comms only: local copies already done in startall()
     this->mpi_comm.MPI_Waitall(this->mpi_requests.size(), this->mpi_requests.data());
-    #ifndef MPI_IS_CUDA_AWARE 
-      for (size_t i = 0; i < this->recv_device.size(); i++)
-        Kokkos::deep_copy(Kokkos::DefaultExecutionSpace(), this->recv_device[i], this->recv_host[i]);
-    #endif  
   }
 
 private:
   // Self-rank comms are deep copies
   Buffer_t local_recv, local_send;
-  // Remote rank comms
-  std::vector<Buffer_t> recv_device, send_device;
-  std::vector<HostBuffer_t> send_host, recv_host;
   std::vector<MPI_Request_t> mpi_requests;
   MpiComm mpi_comm;
 };

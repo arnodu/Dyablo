@@ -113,6 +113,39 @@ public:
     }
   }
 
+  template<typename Kokkos_View_t>
+  MPI_Request_t MPI_Recv_init(const Kokkos_View_t& view, int src, int tag) const
+  {
+    MpiComm_base::MPI_Request_t r =  MpiComm_base::MPI_Recv_init(view, src, tag);
+
+    return MPI_Request_t{
+      .mpi_request = std::make_shared<MpiComm_base::MPI_Request_t>(std::move(r))
+    };
+  }
+
+  template<typename Kokkos_View_t>
+  MPI_Request_t MPI_Send_init(const Kokkos_View_t& view, int dest, int tag) const
+  {
+    MpiComm_base::MPI_Request_t r =  MpiComm_base::MPI_Send_init(view, dest, tag);
+
+    return MPI_Request_t{
+      .mpi_request = std::make_shared<MpiComm_base::MPI_Request_t>(std::move(r))
+    };
+  }
+
+  void MPI_Startall(int count, MPI_Request_t* requests) const
+  {
+    std::vector<MpiComm_base::MPI_Request_t> mpi_requests; 
+    for( int i=0; i<count; i++ )
+    {
+      if( requests[i].mpi_request )
+        mpi_requests.emplace_back( std::move(*requests[i].mpi_request) );
+    }
+
+    if( mpi_requests.size() > 0 )
+      MpiComm_base::MPI_Startall(mpi_requests.size(), mpi_requests.data());
+  }
+
   /// @copydoc MpiComm_MPI::MPI_Waitall
   void MPI_Waitall(int count, MPI_Request_t* requests) const
   {

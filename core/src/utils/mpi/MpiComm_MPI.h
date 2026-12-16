@@ -28,6 +28,7 @@ public:
   {
     ::MPI_Request req = MPI_REQUEST_NULL;
     std::function<void()> on_complete; // Called by MPI_Waitall() when communication is finished
+    std::function<MPI_Request_t()> on_startall; // Called by MPI_Startall()    
   };
 
   enum MPI_Op_t
@@ -110,19 +111,25 @@ public:
                     recvbuf, count, mpi_type<T>(), mpi_comm_id);
   }
 
-  template <typename T>
-  void MPI_Allgatherv_inplace(T *sendrecvbuf, int count) const
+  template<typename T>
+  void MPI_Allgatherv_inplace( T* sendrecvbuf, const int counts[] ) const
   {
-    std::vector<int> counts(mpi_comm_size);
-    this->MPI_Allgather(&count, counts.data(), 1);
     std::vector<int> displs(mpi_comm_size, 0);
     for (int i = 1; i < mpi_comm_size; i++)
       displs[i] = displs[i - 1] + counts[i - 1];
 
     ::MPI_Allgatherv(MPI_IN_PLACE, 0, MPI_DATATYPE_NULL,
-                     sendrecvbuf, counts.data(), displs.data(),
+                     sendrecvbuf, counts, displs.data(),
                      mpi_type<T>(), mpi_comm_id);
   }
+
+  template <typename T>
+  void MPI_Allgatherv_inplace(T *sendrecvbuf, int count) const
+  {
+    std::vector<int> counts(mpi_comm_size);
+    this->MPI_Allgather(&count, counts.data(), 1);
+    this->MPI_Allgatherv_inplace( sendrecvbuf, counts.data() );
+  }  
 
   template <typename T>
   void MPI_Bcast(T *buffer, int count, int root) const
@@ -296,6 +303,42 @@ public:
       r.on_complete = [counts, send_view, recv_view](){};
     } 
     return r;   
+  }
+
+  template<typename Kokkos_View_t>
+  MPI_Request_t MPI_Send_init(const Kokkos_View_t& view, int dest, int tag) const
+  {
+    const MpiComm_MPI& mpi_comm = *this;
+    auto on_startall = [=]()
+    {
+      return mpi_comm.MPI_Isend(view, dest, tag);
+    };
+
+    return {
+      .on_startall=on_startall
+    };
+  }
+  template<typename Kokkos_View_t>
+  MPI_Request_t MPI_Recv_init(const Kokkos_View_t& view, int src, int tag) const
+  {
+    const MpiComm_MPI& mpi_comm = *this;
+    auto on_startall = [=]()
+    {
+      return mpi_comm.MPI_Irecv(view, src, tag);
+    };
+
+    return {
+      .on_startall=on_startall
+    };
+  }
+  
+  inline void MPI_Startall( int count, MPI_Request_t* requests ) const
+  {
+    for( int i=0; i<count; i++ )
+    {
+      if( requests[i].on_startall )
+        requests[i] = requests[i].on_startall();
+    }
   }
 
   /**
