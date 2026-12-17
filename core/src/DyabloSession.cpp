@@ -105,8 +105,9 @@ DyabloSession::~DyabloSession()
     f();
   }
   this->mpi_pool.reset();
-  Kokkos::finalize(); 
-  unique_session() = nullptr;
+  this->mpiSession = nullptr;
+  Kokkos::finalize();  
+  unique_session() = nullptr; 
 }
 
 DyabloSession& DyabloSession::get_DyabloSession()

@@ -33,6 +33,7 @@ option (DYABLO_USE_HDF5 "build HDF5 input/output support" ON)
 option (DYABLO_USE_MPI_CUDA_AWARE_ENFORCED "Some MPI cuda-aware implementation are not well detected; use this to enforce" OFF)
 set( DYABLO_CXX_COMPILER  ${CMAKE_CXX_COMPILER} CACHE STRING "compiler used to build dyablo")
 option (DYABLO_USE_INTERNAL_KOKKOS "Use internal Kokkos from external/kokkos" ON)
+option (DYABLO_USE_NCCL "Enable the NCCL backend for MpiComm (requires Kokkos_ENABLE_CUDA)" OFF)
 option (Kokkos_ENABLE_CUDA "Enable Kokkos::CUDA backend" OFF)
 option (Kokkos_ENABLE_SYCL "Enable Kokkos::SYCL backend" OFF)
 option (Kokkos_ENABLE_HIP "Enable Kokkos::HIP backend" OFF)
@@ -97,6 +98,7 @@ list (APPEND DYABLO_CMAKE_ARGS_
   -DDYABLO_USE_HDF5=${DYABLO_USE_HDF5}
   -DDYABLO_USE_MPI_CUDA_AWARE_ENFORCED=${DYABLO_USE_MPI_CUDA_AWARE_ENFORCED}
   -DDYABLO_USE_INTERNAL_KOKKOS=${DYABLO_USE_INTERNAL_KOKKOS}
+  -DDYABLO_USE_NCCL=${DYABLO_USE_NCCL}
   -DKokkos_ENABLE_CUDA=${Kokkos_ENABLE_CUDA}
   -DKokkos_ENABLE_SYCL=${Kokkos_ENABLE_SYCL}
   -DKokkos_ENABLE_HIP=${Kokkos_ENABLE_HIP}
